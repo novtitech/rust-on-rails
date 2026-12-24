@@ -433,9 +433,12 @@ impl<R: Record, T: Record> ManyToMany<R, T> {
     /// # Errors
     ///
     /// `RORS-DB-014` (`409`) se um dos dois não existir (pela chave estrangeira da junção);
-    /// `RORS-DB-003` em falha do banco.
+    /// num Record com tenant, `RORS-DB-012` (`404`) se o lado for de outro tenant e
+    /// `RORS-DB-044` sem escopo (ADR 0407); `RORS-DB-003` em falha do banco.
     pub async fn link<'e>(self, from: Id<R>, to: Id<T>, exec: impl Executor<'e>) -> Result<bool, DbError> {
-        write_link(exec, Link::Insert, self.columns(), (from.get(), to.get())).await
+        let mut conn = exec.conn();
+        same_tenant(from, to, &mut conn).await?;
+        write_link(conn, Link::Insert, self.columns(), (from.get(), to.get())).await
     }
 
     /// Desliga `from` de `to`, apagando a linha da junção. Devolve `false` se não estavam
@@ -443,10 +446,26 @@ impl<R: Record, T: Record> ManyToMany<R, T> {
     ///
     /// # Errors
     ///
-    /// `RORS-DB-003` em falha do banco.
+    /// Num Record com tenant, `RORS-DB-012` (`404`) se o lado for de outro tenant e
+    /// `RORS-DB-044` sem escopo (ADR 0407); `RORS-DB-003` em falha do banco.
     pub async fn unlink<'e>(self, from: Id<R>, to: Id<T>, exec: impl Executor<'e>) -> Result<bool, DbError> {
-        write_link(exec, Link::Delete, self.columns(), (from.get(), to.get())).await
+        let mut conn = exec.conn();
+        same_tenant(from, to, &mut conn).await?;
+        write_link(conn, Link::Delete, self.columns(), (from.get(), to.get())).await
     }
+}
+
+/// Num Record com tenant (ADR 0407), o lado do vínculo precisa estar visível no escopo: o id de
+/// outro tenant é `404` (`RORS-DB-012`), como um id que não existe, e sem escopo é
+/// `RORS-DB-044`. Sem tenant nos dois lados, não consulta nada.
+async fn same_tenant<R: Record, T: Record>(from: Id<R>, to: Id<T>, conn: &mut Conn<'_>) -> Result<(), DbError> {
+    if R::TENANT.is_some() && !ops::exists(from, conn.reborrow()).await? {
+        return Err(ops::not_found::<R>(Some(from.get())));
+    }
+    if T::TENANT.is_some() && !ops::exists(to, conn.reborrow()).await? {
+        return Err(ops::not_found::<T>(Some(to.get())));
+    }
+    Ok(())
 }
 
 /// Marca os Records que uma associação polimórfica aceita: o `belongs_to_poly` gera

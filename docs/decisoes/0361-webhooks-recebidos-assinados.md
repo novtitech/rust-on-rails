@@ -79,4 +79,4 @@ O docs/08 §8.5 prevê webhooks de entrada com a assinatura, o horário (contra 
 
 - A idempotência pelo id do evento (chegou no [ADR 0362](0362-entregas-de-webhook-repetidas.md)) e o processamento num job, com o `200` imediato.
 - Os presets por provedor e o atributo `#[webhook]`.
-- Os webhooks de saída (endpoints, envio, retries e painel), que dependem de um cliente HTTP ainda não aprovado.
+- Os webhooks de saída (endpoints, envio, retries e painel), que dependem de um cliente HTTP ainda não aprovado (chegou no [ADR 0426](0426-webhooks-enviados.md): o envio assinado com novas tentativas; endpoints por cliente e painel continuam planejados).

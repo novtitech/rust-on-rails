@@ -25,7 +25,7 @@ fn args(list: &[&str]) -> Vec<String> {
 }
 
 fn opts<'a>(record: &'a str, fields: &'a [String], slice: Option<&'a str>) -> DataOpts<'a> {
-    DataOpts { record, fields, slice, crate_name: "loja" }
+    DataOpts { record, fields, slice, crate_name: "loja", tenant: false }
 }
 
 fn read(root: &Path, rel: &str) -> String {
@@ -105,6 +105,7 @@ fn fields_map_to_columns_and_rust_types() {
         "seen_at:datetime:null",
         "avatar:binary:null",
         "settings:json",
+        "public_id:uuid:uniq",
         "category:references",
         "main_brand:references:null",
     ]))
@@ -122,6 +123,7 @@ fn fields_map_to_columns_and_rust_types() {
         ("seen_at", "Option<Timestamp>", "t.timestamp(\"seen_at\").nullable()"),
         ("avatar", "Option<Vec<u8>>", "t.binary(\"avatar\").nullable()"),
         ("settings", "rors::record::Json<rors::serde_json::Value>", "t.json(\"settings\")"),
+        ("public_id", "rors::record::Uuid", "t.uuid(\"public_id\").unique()"),
         ("category_id", "CategoryId", "t.references(\"category_id\", \"categories\")"),
         (
             "main_brand_id",
@@ -144,6 +146,7 @@ fn field_mistakes_say_how_to_fix_them() {
         ("price:decimal", "ainda não está disponível; por ora, use `integer` com centavos"),
         ("price:decimal{12,2}", "ainda não está disponível"),
         ("data:json:default={}", "`default=` (em `data:json:default={}`) vale para"),
+        ("code:uuid:default=x", "`default=` (em `code:uuid:default=x`) vale para"),
         ("stock:integer:10", "vale só para `string`"),
         ("name:string:0", "vai de 1 a 10485760"),
         ("status:enumdraft", "ponha o campo entre aspas"),
@@ -658,6 +661,7 @@ fn sample_json_covers_every_kind() {
         "h:datetime",
         "i:binary",
         "j:json",
+        "k:uuid",
         "category:references",
         "brand:references:null",
     ]))
@@ -676,6 +680,7 @@ fn sample_json_covers_every_kind() {
             "\"2026-01-15T10:00:00Z\"",
             "[1, 2, 3]",
             "{\"chave\": \"valor\"}",
+            "\"0190b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b\"",
             "999",
             "null"
         ]
@@ -1118,6 +1123,223 @@ fn rbac_needs_the_accounts_slice_and_adds_the_module_the_tables_and_the_test() {
     assert!(warnings.iter().any(|w| w.contains("Perm::RolesManage")), "{warnings:?}");
 
     assert!(err(rbac(root, "loja", NOW + 2)).contains("já tem `mod rbac;`"));
+}
+
+#[test]
+fn tenant_needs_the_accounts_slice_and_adds_the_tables_the_resolver_and_the_test() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    assert!(err(tenant(root, "loja", NOW)).contains("rode `rors generate auth` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+
+    let AuthPlan { plan, warnings } = tenant(root, "loja", NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let module = read(root, "src/features/accounts/mod.rs");
+    assert!(module.contains("mod organizations;"), "{module}");
+    assert!(
+        module.contains(
+            "pub use organizations::{\n    NewOrganization, Organization, OrganizationId, OrganizationTenant, \
+             add_member,\n    create_organization, remove_member,\n};"
+        ),
+        "{module}"
+    );
+    let lib = read(root, "src/lib.rs");
+    assert_eq!(lib.matches(".tenant::<features::accounts::OrganizationTenant>()").count(), 1, "{lib}");
+    let code = read(root, "src/features/accounts/organizations.rs");
+    assert!(code.contains("impl ResolveTenant for OrganizationTenant"), "{code}");
+    assert!(code.contains("rors::tenant_subdomain(ctx, parts)?"), "{code}");
+    assert!(code.contains("#[action(GET \"/organization\", name = \"accounts.organization\")]"), "{code}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_organizations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_organizations");
+    assert!(migration.contains("t.string(\"slug\").limit(63).unique();"), "{migration}");
+    assert!(migration.contains("m.add_unique_index(\"memberships\", &[\"user_id\", \"organization_id\"]);"));
+    assert!(migration.contains("rors::jobs::add_job_tenant(m);"), "a fila do auth ganha o tenant: {migration}");
+    let test = read(root, "tests/organizations.rs");
+    assert!(test.contains("TestApp::new(loja::app())") && !test.contains("__CRATE__"), "{test}");
+    assert!(warnings.iter().any(|w| w.contains("#[record(tenant = \"organization_id\")]")), "{warnings:?}");
+
+    assert!(err(tenant(root, "loja", NOW + 2)).contains("já tem `mod organizations;`"));
+}
+
+#[test]
+fn tenant_keeps_the_resolver_the_app_already_has_and_the_tenant_column_of_the_queue() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let lib = read(root, "src/lib.rs").replace(".database()", ".database()\n        .tenant::<features::x::Mine>()");
+    fs::write(root.join("src/lib.rs"), &lib).unwrap();
+    assert!(err(tenant(root, "loja", NOW + 1)).contains("já liga um resolvedor de tenant"));
+    assert!(!root.join("src/features/accounts/organizations.rs").exists(), "nada foi gravado");
+
+    let lib = lib.replace("\n        .tenant::<features::x::Mine>()", "");
+    fs::write(root.join("src/lib.rs"), lib).unwrap();
+    fs::write(root.join("db/migrations/m99_add_tenant.rs"), "    rors::jobs::add_job_tenant(m);\n").unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_organizations.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_organizations");
+    assert!(!migration.contains("add_job_tenant"), "a coluna já existe: {migration}");
+}
+
+#[test]
+fn a_model_in_the_tenant_gets_the_organization_column_and_a_test_in_its_scope() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = vec!["title:string".to_owned(), "code:string:uniq".to_owned()];
+    let in_tenant = DataOpts { tenant: true, ..opts("Ticket", &fields, None) };
+    assert!(err(model(root, &in_tenant, NOW)).contains("rode `rors generate tenant` antes"));
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let refused = check_tenant(root, &parse_fields(&fields).unwrap(), "scaffold").unwrap_err().to_string();
+    assert!(refused.contains("vale em `rors generate model` e `resource`"), "{refused}");
+    let clash = vec!["organization:references".to_owned()];
+    assert!(err(model(root, &DataOpts { tenant: true, ..opts("Ticket", &clash, None) }, NOW + 2)).contains("tire-o"));
+
+    model(root, &in_tenant, NOW + 2).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(
+        records.contains("tenant = \"organization_id\", belongs_to(Organization)"),
+        "o atributo do tenant: {records}"
+    );
+    assert!(records.contains("use crate::features::accounts::{Organization, OrganizationId};"), "{records}");
+    assert!(records.contains("pub organization_id: OrganizationId,"), "{records}");
+    let form = records.split("pub struct TicketForm").nth(1).expect("changeset");
+    assert!(!form.contains("organization_id"), "o changeset não traz o tenant: {form}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_create_tickets.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration create_tickets");
+    assert!(
+        migration.contains("t.references(\"organization_id\", \"organizations\").on_delete(OnDelete::Cascade);"),
+        "{migration}"
+    );
+    assert!(migration.contains("m.add_index(\"tickets\", &[\"organization_id\"]);"), "{migration}");
+    assert!(
+        migration.contains("m.add_unique_index(\"tickets\", &[\"organization_id\", \"code\"]);"),
+        "único dentro da organização: {migration}"
+    );
+    assert!(!migration.contains(".unique()"), "sem índice único entre organizações: {migration}");
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("with_tenant(acme.id.get(), Ticket::create(form(), &db))"), "{test}");
+    assert!(test.contains("assert!(Ticket::count(&db).await.is_err()"), "{test}");
+}
+
+#[test]
+fn a_resource_in_the_tenant_asks_for_login_and_the_organization_in_every_action() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    tenant(root, "loja", NOW + 1).unwrap().plan.apply(root, false).unwrap();
+    let fields = vec!["title:string".to_owned()];
+    resource(root, &DataOpts { tenant: true, ..opts("Ticket", &fields, None) }, NOW + 2)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+
+    let records = read(root, "src/features/tickets/records.rs");
+    assert!(records.contains("tenant = \"organization_id\""), "o Record é do tenant: {records}");
+    let actions = read(root, "src/features/tickets/actions.rs");
+    assert!(actions.starts_with("//! Actions JSON geradas por `rors generate resource --tenant`."), "{actions}");
+    assert!(!actions.contains("estas rotas são públicas"), "{actions}");
+    assert!(actions.contains("use crate::features::accounts::User;"), "{actions}");
+    assert_eq!(actions.matches("fn require_organization()").count(), 1, "{actions}");
+    assert_eq!(actions.matches("Current(_user): Current<User>").count(), 5, "o login em cada action: {actions}");
+    assert_eq!(actions.matches("    require_organization()?;").count(), 5, "a organização em cada action: {actions}");
+    let test = read(root, "tests/tickets.rs");
+    assert!(test.contains("use loja::features::accounts::{User, create_organization};"), "{test}");
+    assert!(test.contains("fn tickets_live_in_the_organization_of_the_subdomain()"), "{test}");
+    assert!(test.contains("on(&bia, Method::GET, globex, &item, None).await.assert_status(StatusCode::NOT_FOUND);"));
+    assert!(test.contains(".assert_status(StatusCode::UNAUTHORIZED);"), "{test}");
+
+    // Um segundo recurso na mesma fatia não repete a função.
+    let fields = vec!["body:text".to_owned()];
+    let second = DataOpts { tenant: true, ..opts("Reply", &fields, Some("tickets")) };
+    resource(root, &second, NOW + 3).unwrap().apply(root, false).unwrap();
+    let actions = read(root, "src/features/tickets/actions.rs");
+    assert_eq!(actions.matches("fn require_organization()").count(), 1, "{actions}");
+    assert_eq!(actions.matches("    require_organization()?;").count(), 10, "{actions}");
+}
+
+#[test]
+fn rename_column_generates_the_expand_and_the_backfill() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = vec!["name:string".to_owned(), "stock:integer".to_owned(), "kind:enum{a,b}".to_owned()];
+    model(root, &opts("Product", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let rename = |field: &'static str, column: &'static str| RenameOpts {
+        record: "Product",
+        field,
+        column,
+        phase: RenamePhase::Expand,
+    };
+    assert!(err(rename_column(root, &rename("stock", "stock"), NOW + 1).map(|p| p.plan)).contains("escolha outro"));
+    assert!(err(rename_column(root, &rename("price", "cost"), NOW + 1).map(|p| p.plan)).contains("não tem o campo"));
+    assert!(err(rename_column(root, &rename("stock", "name"), NOW + 1).map(|p| p.plan)).contains("já tem o campo"));
+    assert!(
+        err(rename_column(root, &rename("kind", "category"), NOW + 1).map(|p| p.plan)).contains("ainda não é gerado")
+    );
+    let other = RenameOpts { record: "Order", field: "stock", column: "quantity", phase: RenamePhase::Expand };
+    assert!(err(rename_column(root, &other, NOW + 1).map(|p| p.plan)).contains("não está em"));
+
+    let AuthPlan { plan, warnings } = rename_column(root, &rename("stock", "quantity"), NOW + 1).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("dual_write(stock = \"quantity\")"), "{records}");
+    assert!(records.contains("pub stock: i32,") && !records.contains("pub quantity"), "o campo fica: {records}");
+    let migration = fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_add_quantity_to_products.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration add_quantity_to_products");
+    assert!(migration.contains("t.integer(\"quantity\").nullable();"), "{migration}");
+    let backfill = fs::read_dir(root.join("db/data_migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().ends_with("_backfill_products_quantity.rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .expect("migration de dados backfill_products_quantity");
+    assert!(
+        backfill.contains("UPDATE products SET quantity = stock WHERE id > {after} AND id <= {last}"),
+        "{backfill}"
+    );
+    assert!(!backfill.contains("UnimplementedDataMigration"), "a cópia já está escrita: {backfill}");
+    assert!(read(root, "src/lib.rs").contains("mod data_migrations;"));
+    assert!(warnings.iter().any(|w| w.contains("rors db data")), "{warnings:?}");
+
+    // De novo, a fase "expand" já existe.
+    assert!(
+        err(rename_column(root, &rename("stock", "amount"), NOW + 2).map(|p| p.plan)).contains("já tem `dual_write`")
+    );
+
+    // A fase "switch" pede a "expand" desta mesma coluna nova.
+    let switch =
+        |column: &'static str| RenameOpts { record: "Product", field: "stock", column, phase: RenamePhase::Switch };
+    assert!(err(rename_column(root, &switch("amount"), NOW + 2).map(|p| p.plan)).contains("gere antes a fase"));
+    let migrations_before = fs::read_dir(root.join("db/migrations")).unwrap().count();
+    let AuthPlan { plan, warnings } = rename_column(root, &switch("quantity"), NOW + 2).unwrap();
+    plan.apply(root, false).unwrap();
+    let records = read(root, "src/features/products/records.rs");
+    assert!(records.contains("dual_write(quantity = \"stock\")"), "{records}");
+    assert!(!records.contains("dual_write(stock = "), "o `dual_write` se inverte: {records}");
+    assert!(records.contains("pub quantity: i32,") && !records.contains("pub stock:"), "Record e Changeset: {records}");
+    assert_eq!(fs::read_dir(root.join("db/migrations")).unwrap().count(), migrations_before, "sem migration nova");
+    assert!(warnings.iter().any(|w| w.contains("`.stock` por `.quantity`")), "{warnings:?}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("quantity: 1,") && !factories.contains("stock:"),
+        "a factory monta o Changeset: {factories}"
+    );
+    assert!(err(rename_column(root, &switch("quantity"), NOW + 3).map(|p| p.plan)).contains("gere antes a fase"));
 }
 
 #[test]
@@ -1705,6 +1927,28 @@ fn api_fills_a_json_field_of_a_generated_record_with_an_object() {
     assert!(code.contains("    pub specs: rors::record::Json<rors::serde_json::Value>,\n"), "{code}");
     let test = read(root, "tests/api_v1_gadgets.rs");
     assert!(test.contains("\"specs\": {\"chave\": \"valor\"}"), "{test}");
+}
+
+#[test]
+fn uuid_fields_reach_the_record_the_factory_the_api_and_the_scaffold_form() {
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "public_id:uuid:uniq", "parent:uuid:null"]);
+    model(root, &opts("Gadget", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/gadgets/records.rs");
+    assert!(records.contains("    pub public_id: rors::record::Uuid,\n"), "{records}");
+    assert!(records.contains("    pub parent: Option<rors::record::Uuid>,\n"), "{records}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("public_id: rors::record::Uuid::now_v7(),"), "um valor por linha: {factories}");
+    api(root, &api_opts("Gadget", "v1")).unwrap().apply(root, false).unwrap();
+    let test = read(root, "tests/api_v1_gadgets.rs");
+    assert!(test.contains("\"public_id\": \"0190b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b\""), "{test}");
+
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Coupon", &args(&["code:uuid:uniq"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let form = read(root, "web/src/components/coupons/CouponForm.tsx");
+    assert!(form.contains("type=\"text\"\n            maxLength={36}"), "{form}");
 }
 
 #[test]
@@ -2551,4 +2795,519 @@ fn auth_flashes_after_sign_in_sign_out_and_password_changes_only_with_pages() {
     assert!(!actions.contains("Flash") && !actions.contains("flash"), "{actions}");
     assert!(actions.contains("pub async fn sign_out(session: Session) -> StatusCode {"), "{actions}");
     assert!(!read(root, "src/features/accounts/password_reset.rs").contains("flash"));
+}
+
+#[test]
+fn attachment_fields_keep_a_checked_storage_key() {
+    let fields = parse_fields(&args(&["contract:attachment", "photo:attachment:null"])).unwrap();
+    let shape: Vec<(String, String, String)> =
+        fields.iter().map(|f| (f.column(), f.rust_type(), f.column_call())).collect();
+    let expected = [
+        ("contract_key", "String", "t.string(\"contract_key\").limit(512).unique()"),
+        ("photo_key", "Option<String>", "t.string(\"photo_key\").nullable().limit(512).unique()"),
+    ];
+    let expected: Vec<(String, String, String)> =
+        expected.iter().map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned())).collect();
+    assert_eq!(shape, expected);
+    let message = err(parse_fields(&args(&["contract:attachment:default=x"])));
+    assert!(message.contains("`default=` (em `contract:attachment:default=x`) vale para"), "{message}");
+    // Com tenant, a chave é única na tabela inteira, não só na organização (ADR 0441).
+    let in_tenant = super::render::create_table_in_tenant("leases", &fields);
+    assert!(in_tenant.contains("m.add_unique_index(\"leases\", &[\"contract_key\"]);"), "{in_tenant}");
+    assert!(!in_tenant.contains("\"organization_id\", \"contract_key\""), "{in_tenant}");
+
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let fields = args(&["name:string", "contract:attachment", "photo:attachment:null"]);
+    model(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    let records = read(root, "src/features/leases/records.rs");
+    assert!(
+        records.contains("    #[validate(custom = contract_key_is_an_upload)]\n    pub contract_key: String,\n"),
+        "o changeset confere a chave: {records}"
+    );
+    assert!(
+        records.contains("    #[validate(custom = photo_key_is_an_upload)]\n    #[serde(default)]\n    pub photo_key: Option<String>,\n"),
+        "{records}"
+    );
+    // A chave fica presa ao prefixo do upload do campo (ADR 0439).
+    assert!(
+        records.contains(
+            "fn contract_key_is_an_upload(key: &str) -> Result<(), String> {\n    \
+             rors::storage::StorageKey::check_in(key, \"leases/contract\")\n}\n"
+        ),
+        "{records}"
+    );
+    assert!(records.contains("StorageKey::check_in(key, \"leases/photo\")"), "{records}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(
+        factories.contains("contract_key: format!(\"leases/contract/{n}.bin\"),"),
+        "uma chave válida por linha, no prefixo do campo: {factories}"
+    );
+    // Só com o arquivo, o `n` da chave ainda é usado: o parâmetro não pode virar `_n`.
+    model(root, &opts("Scan", &args(&["file:attachment"]), None), NOW + 1).unwrap().apply(root, false).unwrap();
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("pub fn scan_form(n: u32) -> ScanForm {"), "{factories}");
+    api(root, &api_opts("Lease", "v1")).unwrap().apply(root, false).unwrap();
+    let test = read(root, "tests/api_v1_leases.rs");
+    assert!(test.contains("\"contract_key\": \"leases/contract/exemplo.pdf\""), "{test}");
+}
+
+/// `attachment{png,jpeg}` lê os tipos aceitos pelos nomes do `rors-storage`, e a tabela da CLI
+/// bate com `FileKind`: a variante, a extensão, o media type, o nome e uma amostra que o
+/// `detect` reconhece (ADR 0458).
+#[test]
+fn attachment_types_follow_the_storage_file_kinds() {
+    use super::fields::{FILE_TYPES, Kind};
+    use rors::storage::FileKind;
+    assert_eq!(FILE_TYPES.len(), FileKind::ALL.len());
+    for (file_type, kind) in FILE_TYPES.iter().zip(FileKind::ALL) {
+        assert_eq!(file_type.variant, format!("{kind:?}"));
+        assert_eq!(FileKind::from_extension(file_type.name), Some(*kind));
+        assert_eq!(
+            (file_type.extension, file_type.media_type, file_type.label),
+            (kind.extension(), kind.media_type(), kind.label())
+        );
+        assert_eq!(FileKind::detect(file_type.sample), Some(*kind), "{}", file_type.name);
+    }
+
+    let fields = parse_fields(&args(&["photo:attachment{png,jpg}:null"])).unwrap();
+    let Some(Kind::Attachment { accept, .. }) = fields.first().map(|f| &f.kind) else { panic!("{fields:?}") };
+    assert_eq!(accept.iter().map(|t| t.variant).collect::<Vec<_>>(), ["Png", "Jpeg"]);
+    assert!(fields.first().is_some_and(|f| f.nullable && f.column() == "photo_key"));
+    for (field, expected) in [
+        ("photo:attachment{svg}", "o tipo de arquivo `svg` (em `photo:attachment{svg}`) não é reconhecido"),
+        ("photo:attachment{png,png}", "o tipo `png` aparece mais de uma vez"),
+        ("photo:attachment{}", "tem um tipo vazio; use um ou mais de: pdf, png, jpeg, gif, webp, zip"),
+        ("photo:attachment{png", "feche a lista com `}`"),
+        // `photo:attachment{png,jpeg}` sem aspas: o bash abre as chaves em dois argumentos.
+        ("photo:attachmentpng", "parece um `attachment{…}` aberto pelo shell"),
+    ] {
+        let message = err(parse_fields(&args(&[field])));
+        assert!(message.contains(expected), "{field}: {message}");
+    }
+
+    // Fora do `scaffold`, ninguém gera o upload: a lista seria ignorada em silêncio.
+    let tmp = project(Database::Sqlite);
+    let root = tmp.path();
+    let message = err(model(root, &opts("Lease", &args(&["contract:attachment{pdf}"]), None), NOW));
+    assert!(message.contains("vale só no `rors g scaffold`") && message.contains("no `model`"), "{message}");
+    let message = err(migration(root, "CreateLeases", &args(&["contract:attachment{pdf}"]), NOW));
+    assert!(message.contains("vale só no `rors g scaffold`"), "{message}");
+}
+
+/// O scaffold com `attachment` gera a limpeza diária dos uploads órfãos, com a trava contra um
+/// banco e um storage de ambientes diferentes (ADR 0461).
+#[test]
+fn scaffold_with_files_discards_the_orphan_uploads_every_day() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "photo:attachment{png}", "contract:attachment:null"]);
+    scaffold(root, &opts("Member", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let jobs = read(root, "src/features/members/jobs.rs");
+    for expected in [
+        "use super::records::{Member, members};",
+        "pub const MEMBERS_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);",
+        "pub async fn discard_orphan_members_files(ctx: &Ctx, now: std::time::SystemTime) -> Result<usize, JobError> {",
+        "let page = storage.list(\"members/photo\", after.as_deref(), 500).await?;",
+        "let page = storage.list(\"members/contract\", after.as_deref(), 500).await?;",
+        ".filter(|entry| entry.modified.is_some_and(|modified| modified < cutoff))",
+        ".filter(members::photo_key.eq_any(old.iter().map(|key| key.to_string())))",
+        "pub const MEMBERS_ORPHAN_GUARD: usize = 100;",
+        "if orphans > MEMBERS_ORPHAN_GUARD && orphans.saturating_mul(2) > old {",
+        "check_members_orphan_share(\"members/photo\", old_total, orphan_total)?;",
+        // Com `soft_delete`, o arquivo do registro apagado fica para o `restore`.
+        ".with_deleted()",
+        // Só conta o que saiu; a falha de um arquivo volta no fim, sem parar os outros.
+        "Ok(true) => discarded += 1,",
+        "None => return failure.map_or(Ok(discarded), Err),",
+        "o de limpeza gerado por `rors generate scaffold`",
+        // Uma função por campo, para nenhuma passar do limite de linhas do `rors verify`.
+        "Ok(discard_orphan_members_photo_files(ctx, cutoff).await? + discard_orphan_members_contract_files(ctx, cutoff).await?)",
+        "async fn discard_orphan_members_photo_files(ctx: &Ctx, cutoff: std::time::SystemTime) -> Result<usize, JobError> {",
+        "#[job(cron = \"17 4 * * *\")]\npub struct DiscardOrphanMemberFiles;",
+        "discard_orphan_members_files(&ctx, std::time::SystemTime::now()).await?;",
+    ] {
+        assert!(jobs.contains(expected), "{expected}\n{jobs}");
+    }
+    // A coluna `NULL` volta como `Option`: só a dela passa pelo `flatten`.
+    assert_eq!(jobs.matches(".flatten()").count(), 1, "{jobs}");
+    assert!(read(root, "src/features/members/mod.rs").lines().any(|l| l == "pub mod jobs;"));
+    // A fila de jobs fica ligada: `.jobs()` e a migration `create_rors_jobs`.
+    assert!(read(root, "src/lib.rs").contains(".jobs()"));
+    let migrations: Vec<String> = std::fs::read_dir(root.join("db/migrations"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(migrations.iter().any(|m| m.ends_with("create_rors_jobs.rs")), "{migrations:?}");
+
+    let test = read(root, "tests/members.rs");
+    assert!(test.contains("use rors::jobs::Job as _;"), "{test}");
+    assert!(test.contains("use rors::record::{CtxDbExt as _, DatabaseAdmin};"), "{test}");
+    assert!(!jobs.contains("CtxStorageExt"), "o prelude já traz `ctx.storage()`: {jobs}");
+    assert!(
+        test.contains(
+            "::features::members::jobs::{DiscardOrphanMemberFiles, MEMBERS_ORPHAN_AGE, MEMBERS_ORPHAN_GUARD, discard_orphan_members_files};"
+        ),
+        "{test}"
+    );
+    assert!(test.contains("async fn the_orphan_members_files_leave_the_storage_after_a_day()"), "{test}");
+    assert!(test.contains("StorageKey::new(\"members/photo/orfao.png\")"), "{test}");
+    assert!(test.contains("async fn the_orphan_members_cleanup_stops_when_almost_nothing_has_a_record()"), "{test}");
+    assert!(test.contains("for n in 0..=MEMBERS_ORPHAN_GUARD {"), "{test}");
+    // O aviso da CLI lembra o worker e a pasta de cada ambiente; sem `attachment`, não aparece.
+    let warnings = super::scaffold_warnings(&fields, false);
+    assert!(warnings.iter().any(|w| w.contains("DiscardOrphan<Record>Files") && w.contains("worker")), "{warnings:?}");
+    assert_eq!(super::scaffold_warnings(&args(&["name:string"]), true).len(), 1);
+    assert!(test.contains("StorageKey::new(\"members/contract/orfao.pdf\")"), "{test}");
+    assert!(test.contains("assert_eq!(discarded, 2);"), "{test}");
+    // `app.ctx()` já é `&Ctx` (clippy `needless_borrow`).
+    assert!(test.contains("discard_orphan_members_files(app.ctx(), today)"), "{test}");
+    assert!(!test.contains("_files(&app.ctx()"), "{test}");
+    assert!(test.contains("DiscardOrphanMemberFiles.enqueue(&app.ctx().db())"), "{test}");
+    let survives = "discard_orphan_members_files(app.ctx(), later).await.expect(\"a limpeza roda\");\n    \
+                    assert!(stored(&app, &key).await, \"o arquivo do registro fica\");";
+    assert_eq!(test.matches(survives).count(), 2, "{test}");
+
+    // Com um campo só, a função devolve o resultado dele, sem `Ok(..?)` (clippy).
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Doc", &args(&["file:attachment"]), None), NOW).unwrap().apply(root, false).unwrap();
+    let jobs = read(root, "src/features/docs/jobs.rs");
+    assert!(jobs.contains("    };\n    discard_orphan_docs_file_files(ctx, cutoff).await\n}"), "{jobs}");
+
+    // Sem `attachment`, nada de job.
+    let tmp = fullstack();
+    let root = tmp.path();
+    scaffold(root, &opts("Tag", &args(&["name:string"]), None), NOW).unwrap().apply(root, false).unwrap();
+    assert!(!root.join("src/features/tags/jobs.rs").exists());
+    assert!(!read(root, "tests/tags.rs").contains("orphan"));
+}
+
+/// O scaffold com `attachment{png,jpeg}` confere o conteúdo nas três entradas do upload, filtra a
+/// escolha no navegador e testa a recusa (ADR 0458).
+#[test]
+fn scaffold_with_accepted_types_checks_the_content_of_every_upload() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let fields = args(&["name:string", "photo:attachment{png,jpeg}", "contract:attachment"]);
+    scaffold(root, &opts("Member", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let actions = read(root, "src/features/members/actions.rs");
+    assert!(actions.contains("use rors::storage::FileKind;"), "{actions}");
+    assert!(
+        actions.contains("const MEMBERS_PHOTO_KINDS: &[FileKind] = &[FileKind::Png, FileKind::Jpeg];"),
+        "{actions}"
+    );
+    assert!(actions.contains("put_upload_as(\"members/photo\", part, MEMBERS_PHOTO_KINDS).await?"), "{actions}");
+    assert!(
+        actions.contains(
+            "start_direct_upload_as(\"members/photo\", &request, std::time::Duration::from_secs(300), MEMBERS_PHOTO_KINDS)?"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("finish_direct_upload_as(\"members/photo\", &confirmation, MEMBERS_PHOTO_KINDS).await?"),
+        "{actions}"
+    );
+    assert!(actions.contains("Só aceita PNG ou JPEG, pelo conteúdo"), "{actions}");
+    // O campo sem lista continua aceitando qualquer conteúdo.
+    assert!(actions.contains("put_upload(\"members/contract\", part).await?"), "{actions}");
+    assert!(!actions.contains("MEMBERS_CONTRACT_KINDS"), "{actions}");
+
+    let form = read(root, "web/src/components/members/MemberForm.tsx");
+    assert!(form.contains("type=\"file\"\n            accept=\"image/png,image/jpeg\"\n"), "{form}");
+    assert_eq!(form.matches("accept=").count(), 1, "{form}");
+
+    let test = read(root, "tests/members.rs");
+    assert!(test.contains("const PHOTO_FILE: &[u8] = b\"\\x89PNG\\r\\n\\x1a\\n ficticio\";"), "{test}");
+    assert!(test.contains("const CONTRACT_FILE: &[u8] = \"conteúdo fictício\".as_bytes();"), "{test}");
+    assert!(test.contains("key.ends_with(\".png\")"), "{test}");
+    assert!(test.contains("upload_form(\"/members/uploads/photo\", \"exemplo.png\", b\"<svg></svg>\")"), "{test}");
+    assert!(test.contains("\"file_name\": \"exemplo.svg\""), "{test}");
+    assert!(test.contains("nao-enviado.png"), "{test}");
+    assert!(test.contains("key.ends_with(\".pdf\")"), "o campo sem lista segue com PDF: {test}");
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("photo_key: format!(\"members/photo/{n}.png\"),"), "{factories}");
+    assert!(factories.contains("contract_key: format!(\"members/contract/{n}.bin\"),"), "{factories}");
+
+    let message = err(scaffold(root, &opts("Memo", &args(&["edit:attachment{pdf}"]), None), NOW));
+    assert!(message.contains("/<recurso>/{id}/edit"), "{message}");
+}
+
+/// O `uploadFile` do ADR 0440 ainda intacto vira o atual, com o envio direto; alterado, fica
+/// como está, e o formulário envia só pela action de upload, para o projeto seguir compilando
+/// (ADR 0454).
+#[test]
+fn scaffold_upgrades_an_intact_upload_ts_and_keeps_an_edited_one() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    std::fs::write(root.join("web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS_0440).unwrap();
+    let fields = args(&["title:string", "contract:attachment"]);
+    scaffold(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS);
+    let form = read(root, "web/src/components/leases/LeaseForm.tsx");
+    assert!(form.contains("start: routes.leases.start_upload_contract()"), "{form}");
+
+    let edited = format!("{}// meu ajuste\n", crate::templates::RORS_UPLOAD_TS_0440);
+    std::fs::write(root.join("web/src/rors/upload.ts"), &edited).unwrap();
+    let fields = args(&["name:string", "file:attachment"]);
+    scaffold(root, &opts("Document", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "web/src/rors/upload.ts"), edited);
+    let form = read(root, "web/src/components/documents/DocumentForm.tsx");
+    assert!(form.contains("uploadFile(routes.documents.upload_file(), file).then("), "{form}");
+}
+
+/// O scaffold com `attachment` gera o upload, o download, o campo de arquivo e o link, e liga
+/// o storage no projeto (ADR 0440).
+#[test]
+fn scaffold_with_an_attachment_uploads_and_downloads_the_file() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    // Um projeto gerado antes do `uploadFile` ganha o arquivo.
+    std::fs::remove_file(root.join("web/src/rors/upload.ts")).unwrap();
+    let fields = args(&["title:string", "contract:attachment", "photo:attachment:null"]);
+    scaffold(root, &opts("Lease", &fields, None), NOW).unwrap().apply(root, false).unwrap();
+
+    let actions = read(root, "src/features/leases/actions.rs");
+    assert!(
+        actions.contains("use rors::storage::{DirectUpload, Upload, UploadConfirmation, UploadRequest};"),
+        "{actions}"
+    );
+    // O envio direto ao bucket: começar e confirmar, com a mesma policy (ADR 0454).
+    assert!(
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract/direct\", name = \"leases.start_upload_contract\")]\n\
+             pub async fn start_upload_leases_contract(ctx: Ctx, Json(request): Json<UploadRequest>) \
+             -> Result<Json<Option<DirectUpload>>> {\n    authorize!(manage_lease(&ctx))?;\n    \
+             let upload = ctx.storage().start_direct_upload(\"leases/contract\", &request, \
+             std::time::Duration::from_secs(300))?;"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract/confirm\", name = \"leases.finish_upload_contract\")]\n\
+             pub async fn finish_upload_leases_contract(ctx: Ctx, Json(confirmation): Json<UploadConfirmation>) \
+             -> Result<Json<Upload>> {\n    authorize!(manage_lease(&ctx))?;\n    \
+             Ok(Json(ctx.storage().finish_direct_upload(\"leases/contract\", &confirmation).await?))"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            "#[action(POST \"/leases/uploads/contract\", name = \"leases.upload_contract\", body_limit = \"26MiB\")]"
+        ),
+        "{actions}"
+    );
+    assert!(actions.contains("ctx.storage().put_upload(\"leases/contract\", part).await?"), "{actions}");
+    assert!(
+        actions.contains("authorize!(manage_lease(&ctx))?;\n    while let Some(part)"),
+        "o upload exige a policy: {actions}"
+    );
+    assert!(
+        actions.contains("#[action(GET \"/leases/{id}/contract\", name = \"leases.download_contract\")]"),
+        "{actions}"
+    );
+    assert!(actions.contains("let key = StorageKey::new(&lease.contract_key)"), "{actions}");
+    assert!(actions.contains("lease.photo_key.as_deref().ok_or_else(|| AppError::not_found("), "{actions}");
+    assert!(actions.contains("download_range(&key, &filename, range.as_ref())"), "{actions}");
+    // No `s3`, o download redireciona para uma URL pré-assinada de 5 minutos (ADR 0450).
+    assert!(
+        actions.contains(
+            "-> Result<Response> {\n    let lease = Lease::find(id, &ctx.db()).await?;\n    let key = StorageKey::new(&lease.contract_key)"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            ".presigned_download(&key, &filename, std::time::Duration::from_secs(300))\n        \
+             .map_err(|e| AppError::internal(e.to_string()))?;\n    \
+             if let Some(url) = link {\n        return Ok(Redirect::to(&url).into_response());\n    }"
+        ),
+        "{actions}"
+    );
+    // O arquivo que sai do registro é descartado (ADR 0441).
+    assert!(
+        actions.contains(
+            "let before = lease.clone();\n    lease.update(form, &db).await?;\n    \
+             discard_replaced_leases_files(&ctx, &before, Some(&lease)).await;"
+        ),
+        "{actions}"
+    );
+    assert!(
+        actions.contains(
+            "lease.clone().delete(&db).await?;\n    discard_replaced_leases_files(&ctx, &lease, None).await;"
+        ),
+        "{actions}"
+    );
+    assert!(actions.contains("if after.is_none_or(|after| after.contract_key != before.contract_key) {"), "{actions}");
+    assert!(actions.contains("&& after.is_none_or(|after| after.photo_key.as_ref() != Some(old))"), "{actions}");
+
+    let lib = read(root, "src/lib.rs");
+    assert!(lib.contains(".storage()") && lib.contains("use rors::storage::StorageExt as _;"), "{lib}");
+    assert!(read(root, "config/test.toml").contains("[storage]\nservice = \"memory\""));
+    assert!(read(root, ".gitignore").lines().any(|l| l == "/storage"));
+    assert_eq!(read(root, "web/src/rors/upload.ts"), crate::templates::RORS_UPLOAD_TS);
+
+    let form = read(root, "web/src/components/leases/LeaseForm.tsx");
+    assert!(form.contains("import { uploadFile } from \"@/rors/upload\";"), "{form}");
+    assert!(form.contains("type=\"file\""), "{form}");
+    assert!(
+        form.contains(
+            "uploadFile(routes.leases.upload_contract(), file, { start: routes.leases.start_upload_contract(), \
+             finish: routes.leases.finish_upload_contract() })"
+        ),
+        "{form}"
+    );
+    assert!(form.contains("form.setData(\"contract_key\", result.upload.key)"), "{form}");
+    assert!(form.contains("disabled={form.processing || uploading > 0}"), "{form}");
+    let show = read(root, "web/src/pages/leases/Show.tsx");
+    assert!(show.contains("href={routes.leases.download_contract({ id: lease.id }).url}"), "{show}");
+    assert!(show.contains("{lease.photo_key === null ? \"—\" : <a"), "{show}");
+    let test = read(root, "tests/leases.rs");
+    assert!(test.contains("async fn the_contract_upload_stores_the_file_that_the_download_serves()"), "{test}");
+    assert!(test.contains("key.starts_with(\"leases/contract/\")"), "{test}");
+    assert!(test.contains("assert!(start.is_null(), \"{start}\");"), "{test}");
+    assert!(
+        test.contains("post_json(confirm, &json!({\"key\": \"leases/contract/nao-enviado.pdf\"})).await.assert_status(StatusCode::CONFLICT);"),
+        "{test}"
+    );
+    assert!(test.contains("use rors::storage::{CtxStorageExt as _, StorageKey};"), "{test}");
+    assert!(test.contains("assert!(!stored(&app, &key).await, \"o arquivo substituído saiu do storage\");"), "{test}");
+
+    // Gerar de novo não duplica o `.storage()` nem a seção de teste.
+    let fields = args(&["name:string", "file:attachment"]);
+    scaffold(root, &opts("Document", &fields, None), NOW + 1).unwrap().apply(root, false).unwrap();
+    assert_eq!(read(root, "src/lib.rs").matches(".storage()").count(), 1);
+    assert_eq!(read(root, "config/test.toml").matches("[storage]").count(), 1);
+    assert_eq!(read(root, ".gitignore").matches("/storage").count(), 1);
+
+    let message = err(scaffold(root, &opts("Memo", &args(&["edit:attachment"]), None), NOW));
+    assert!(message.contains("/<recurso>/{id}/edit"), "{message}");
+}
+
+/// Com dono, cada usuário envia para a própria pasta (`<tabela>/<campo>/<id>/`), o cadastro e a
+/// alteração só aceitam chaves dela, e só o dono baixa (ADR 0459).
+#[test]
+fn scaffold_with_an_owner_keeps_each_users_files_in_their_folder() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    auth(root, "loja", NOW).unwrap().plan.apply(root, false).unwrap();
+    let fields = args(&["title:string", "photo:attachment{png}", "scan:attachment:null"]);
+    scaffold_with(root, &opts("Note", &fields, None), NOW, Owner::SignedInUser).unwrap().apply(root, false).unwrap();
+
+    // A limpeza dos órfãos lista o prefixo do campo, que cobre a pasta de cada usuário (ADR 0461).
+    let jobs = read(root, "src/features/notes/jobs.rs");
+    assert!(jobs.contains("let page = storage.list(\"notes/photo\", after.as_deref(), 500).await?;"), "{jobs}");
+    let test = read(root, "tests/notes.rs");
+    assert!(test.contains("async fn the_orphan_notes_files_leave_the_storage_after_a_day()"), "{test}");
+    // O órfão fica na pasta de um usuário, como os uploads do scaffold com dono.
+    assert!(test.contains("StorageKey::new(\"notes/photo/1/orfao.png\")"), "{test}");
+    // O teste enfileira a limpeza com `app.ctx().db()`, mesmo sem referências a criar.
+    assert!(test.contains("use rors::record::{CtxDbExt as _, DatabaseAdmin};"), "{test}");
+    assert!(
+        test.contains(
+            "discard_orphan_notes_files(app.ctx(), later).await.expect(\"a limpeza roda\");\n    \
+             assert!(stored(&app, &key).await, \"o arquivo do registro fica\");"
+        ),
+        "{test}"
+    );
+
+    let actions = read(root, "src/features/notes/actions.rs");
+    for expected in [
+        // Qualquer conta logada envia: o limite por IP vale no upload e no começo do envio direto.
+        "body_limit = \"26MiB\", skip_authz = \"cada usuário envia só para a própria pasta\", rate_limit = \"30/min\")]",
+        "name = \"notes.start_upload_photo\", skip_authz = \"cada usuário envia só para a própria pasta\", rate_limit = \"30/min\")]",
+        "name = \"notes.finish_upload_photo\", skip_authz = \"cada usuário envia só para a própria pasta\")]",
+        "let user = current_user(&ctx, &session).await?;\n    let prefix = format!(\"notes/photo/{}\", user.id.get());",
+        "put_upload_as(&prefix, part, NOTES_PHOTO_KINDS)",
+        "ctx.storage().finish_direct_upload(&prefix, &confirmation).await?",
+        // O download lê como a página de detalhe: o arquivo de outro usuário é `404`.
+        "-> Result<Response> {\n    let user = current_user(&ctx, &session).await?;\n    \
+         let note = Note::query().scoped::<NotePolicy>(&user).find(id, &ctx.db()).await?;\n    \
+         authorize!(manage_note(&user, &note))?;\n    let key = StorageKey::new(&note.photo_key)",
+        "pub(super) fn notes_files_of(owner: UserId, input: &NoteInput) -> Result<()> {",
+        "if let Err(message) = StorageKey::check_in(&input.photo_key, &format!(\"notes/photo/{}\", owner.get())) {",
+        "if let Some(key) = &input.scan_key\n        && let Err(message) = StorageKey::check_in(key, &format!(\"notes/scan/{}\", owner.get()))",
+        "    notes_files_of(user.id, &input)?;\n    let note = Note::create(input.into_form(user.id), &db).await?;",
+        "let owner = note.user_id;\n    notes_files_of(owner, &input)?;\n    let before = note.clone();\n    \
+         note.update(input.into_form(owner), &db).await?;\n    discard_replaced_notes_files(&ctx, &before, Some(&note)).await;",
+        "note.clone().delete(&db).await?;\n    discard_replaced_notes_files(&ctx, &note, None).await;",
+    ] {
+        assert!(actions.contains(expected), "falta {expected:?} em {actions}");
+    }
+
+    let test = read(root, "tests/notes.rs");
+    for expected in [
+        "use rors::storage::{CtxStorageExt as _, StorageKey};",
+        "fn valid_of(owner: i64) -> Value {",
+        "body[\"photo_key\"] = json!(format!(\"notes/photo/{owner}/exemplo.png\"));",
+        "let body = valid_of(ana_id);",
+        "async fn the_photo_files_belong_to_whoever_sent_them()",
+        "key.starts_with(&format!(\"notes/photo/{ana_id}/\"))",
+        "bia.post_json(confirm, &json!({\"key\": key})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);",
+        "bia.get(&format!(\"/notes/{id}/photo\")).await.assert_status(StatusCode::NOT_FOUND);",
+        "assert!(problem[\"errors\"][\"photo_key\"].is_array(), \"{problem}\");",
+        // A pasta `7` não aceita a chave da pasta `70`.
+        "json!(format!(\"notes/photo/{ana_id}0/exemplo.png\"))",
+        "let res = ana.post_json(\"/notes\", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);",
+    ] {
+        assert!(test.contains(expected), "falta {expected:?} em {test}");
+    }
+    let factories = read(root, "db/seeds/factories.rs");
+    assert!(factories.contains("photo_key: format!(\"notes/photo/{}/{n}.png\", user_id.get()),"), "{factories}");
+
+    // A API com dono reaproveitaria o `NoteInput` sem conferir a pasta: recusada por ora.
+    let message = err(api(root, &api_opts("Note", "v1")));
+    assert!(message.contains("tem dono e arquivo") && message.contains("notes_files_of"), "{message}");
+
+    // Sem dono, num app com login, o download continua público: sem `session` sobrando, que o
+    // clippy do `rors verify` recusaria.
+    scaffold(root, &opts("Lease", &args(&["title:string", "file:attachment"]), None), NOW + 1)
+        .unwrap()
+        .apply(root, false)
+        .unwrap();
+    let actions = read(root, "src/features/leases/actions.rs");
+    assert!(
+        actions
+            .contains("pub async fn download_lease_file(ctx: Ctx, Path(id): Path<LeaseId>, range: Option<ByteRange>)"),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("pub async fn upload_leases_file(ctx: Ctx, session: Session, mut form: Multipart)"),
+        "{actions}"
+    );
+    assert!(!actions.contains("rate_limit"), "sem dono, o upload segue a policy: {actions}");
+}
+
+#[test]
+fn layout_creates_the_folder_layout_that_the_new_boot_already_uses() {
+    let tmp = fullstack();
+    let root = tmp.path();
+    let main = read(root, "web/src/main.tsx");
+    assert!(main.contains(r#"layouts: import.meta.glob("./pages/**/layout.tsx", { eager: true })"#), "{main}");
+    assert!(main.contains(r#""!./pages/**/layout.tsx""#), "o layout não vira página: {main}");
+    assert!(read(root, "web/src/rors/layouts.ts").contains("export function layoutChain"));
+
+    let LayoutPlan { plan, warnings } = layout(root, "admin/reports/").unwrap();
+    plan.apply(root, false).unwrap();
+    let tsx = read(root, "web/src/pages/admin/reports/layout.tsx");
+    assert!(tsx.contains("export default function AdminReportsLayout({ children }"), "{tsx}");
+    assert!(tsx.contains("src/pages/admin/reports/") && tsx.contains("É só visual"), "{tsx}");
+    assert!(warnings.is_empty(), "o boot novo já passa os layouts: {warnings:?}");
+
+    assert!(err(layout(root, "admin/reports")).contains("já existe"));
+    for bad in ["", "/", "Admin", "admin/../x", "admin//x", "1admin", "admin/x y", "a/b/c/d/e/f/g/h/i"] {
+        assert!(err(layout(root, bad)).contains("pasta de páginas inválida"), "{bad:?}");
+    }
+
+    // Um projeto de antes do ADR 0447: o layout é criado, com o passo que falta no boot.
+    fs::write(root.join("web/src/main.tsx"), "createBridgeApp({ pages: import.meta.glob(\"./pages/**/*.tsx\") });\n")
+        .unwrap();
+    let LayoutPlan { warnings, .. } = layout(root, "conta").unwrap();
+    assert!(warnings.iter().any(|w| w.contains("import.meta.glob(\"./pages/**/layout.tsx\"")), "{warnings:?}");
+
+    let api = project(Database::Sqlite);
+    assert!(err(layout(api.path(), "admin")).contains("não tem frontend"));
 }

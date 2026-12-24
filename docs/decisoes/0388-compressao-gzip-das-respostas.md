@@ -46,5 +46,5 @@ O `flate2` já estava aprovado para o orçamento em gzip da CLI ([ADR 0358](0358
 ## Fora deste incremento
 
 - Brotli e zstd, e os arquivos pré-comprimidos no build (docs/05).
-- Compressão por action (`#[action(.., compress = false)]`); por enquanto, `Cache-Control: no-transform` exclui a resposta.
-- Descompressão do corpo da requisição (`Content-Encoding` na entrada).
+- Compressão por action (`#[action(.., compress = false)]`); por enquanto, `Cache-Control: no-transform` exclui a resposta (chegou no [ADR 0406](0406-compressao-por-action.md)).
+- Descompressão do corpo da requisição (`Content-Encoding` na entrada) (chegou no ADR 0408, com o gzip).

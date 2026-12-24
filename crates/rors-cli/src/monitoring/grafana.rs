@@ -460,6 +460,29 @@ fn database(s: &Sel<'_>) -> Vec<Panel> {
                 "{{rors_slice}}",
             )],
         ),
+        // O cache (ADR 0480 e ADR 0481): a taxa de acerto e as operações por resultado.
+        ts(
+            "Taxa de acerto do cache",
+            "Fração das leituras do cache (get e fetch) que acharam um valor válido; baixa demais, o prazo ou a chave não servem.",
+            "percentunit",
+            vec![(
+                format!(
+                    "sum(rate({}{RATE})) / sum(rate({}{RATE}))",
+                    s.with("rors_cache_reads_total", "result=\"hit\""),
+                    s.of("rors_cache_reads_total")
+                ),
+                "acertos",
+            )],
+        ),
+        ts(
+            "Cache: leituras e gravações por segundo, por resultado",
+            "Leituras (hit, miss, error, timeout) e gravações (stored, error, timeout); error e timeout vêm do serviço `database` (cache.timeout).",
+            "ops",
+            vec![
+                (format!("sum by (result) (rate({}{RATE}))", s.of("rors_cache_reads_total")), "leitura: {{result}}"),
+                (format!("sum by (result) (rate({}{RATE}))", s.of("rors_cache_writes_total")), "gravação: {{result}}"),
+            ],
+        ),
     ]
 }
 
@@ -525,6 +548,22 @@ fn jobs(s: &Sel<'_>) -> Vec<Panel> {
                 (
                     format!("sum by (event, subscriber) (rate({}{RATE}))", s.of("rors_events_failed_total")),
                     "{{event}} → {{subscriber}} (falhas)",
+                ),
+            ],
+        ),
+        // Webhooks enviados (ADR 0427): entregas por destino e falhas por destino e motivo.
+        ts(
+            "Webhooks enviados por segundo, por destino",
+            "Respostas 2xx e tentativas que falharam, pelo motivo (`status`, `timeout`, `private_address`…); o alerta RorsWebhooksFailing dispara com mais de 5 falhas em 30 minutos.",
+            "ops",
+            vec![
+                (
+                    format!("sum by (destination) (rate({}{RATE}))", s.of("rors_webhooks_delivered_total")),
+                    "{{destination}}",
+                ),
+                (
+                    format!("sum by (destination, reason) (rate({}{RATE}))", s.of("rors_webhooks_failed_total")),
+                    "{{destination}} ({{reason}})",
                 ),
             ],
         ),
@@ -650,6 +689,10 @@ mod tests {
         "rors_events_emitted_total",
         "rors_events_delivered_total",
         "rors_events_failed_total",
+        "rors_webhooks_delivered_total",
+        "rors_webhooks_failed_total",
+        "rors_cache_reads_total",
+        "rors_cache_writes_total",
         "rors_metrics_collector_success",
         "process_resident_memory_bytes",
         "process_cpu_seconds_total",
@@ -860,6 +903,43 @@ mod tests {
             [
                 "sum by (event, subscriber) (rate(rors_events_delivered_total{job=\"minha-loja\"}[$__rate_interval]))",
                 "sum by (event, subscriber) (rate(rors_events_failed_total{job=\"minha-loja\"}[$__rate_interval]))",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_jobs_dashboard_shows_outgoing_webhooks_by_destination_and_reason() {
+        let (_, jobs) = parsed("minha-loja").into_iter().find(|(p, _)| p.ends_with("jobs.json")).unwrap();
+        let title = "Webhooks enviados por segundo, por destino";
+        let panel = jobs["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).expect(title);
+        let exprs: Vec<&str> =
+            panel["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap()).collect();
+        assert_eq!(
+            exprs,
+            [
+                "sum by (destination) (rate(rors_webhooks_delivered_total{job=\"minha-loja\"}[$__rate_interval]))",
+                "sum by (destination, reason) (rate(rors_webhooks_failed_total{job=\"minha-loja\"}[$__rate_interval]))",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_database_dashboard_shows_the_cache_hit_ratio_and_its_operations() {
+        let (_, database) = parsed("minha-loja").into_iter().find(|(p, _)| p.ends_with("database.json")).unwrap();
+        let exprs = |title: &str| -> Vec<String> {
+            let panel = database["panels"].as_array().unwrap().iter().find(|p| p["title"] == title).expect(title);
+            panel["targets"].as_array().unwrap().iter().map(|t| t["expr"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(
+            exprs("Taxa de acerto do cache"),
+            ["sum(rate(rors_cache_reads_total{job=\"minha-loja\",result=\"hit\"}[$__rate_interval])) \
+              / sum(rate(rors_cache_reads_total{job=\"minha-loja\"}[$__rate_interval]))"]
+        );
+        assert_eq!(
+            exprs("Cache: leituras e gravações por segundo, por resultado"),
+            [
+                "sum by (result) (rate(rors_cache_reads_total{job=\"minha-loja\"}[$__rate_interval]))",
+                "sum by (result) (rate(rors_cache_writes_total{job=\"minha-loja\"}[$__rate_interval]))",
             ]
         );
     }

@@ -44,5 +44,5 @@ O JSON:
 
 ## Fora deste incremento
 
-- A etapa `tenant` no `rors verify`.
+- A etapa `tenant` no `rors verify` (chegou no [ADR 0402](0402-etapa-tenant-no-verify.md)).
 - Conferir que a coluna do tenant existe e é indexada (chegou no ADR 0393, no `db lint`).

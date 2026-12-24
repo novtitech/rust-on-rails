@@ -21,7 +21,7 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{ToTokens as _, format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{DeriveInput, Ident, ItemFn, LitStr, Token, parse_macro_input};
+use syn::{DeriveInput, Ident, ItemFn, LitBool, LitStr, Token, parse_macro_input};
 
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
@@ -44,6 +44,10 @@ struct ActionArgs {
     deprecation_link: Option<LitStr>,
     /// `sensitive`: o `authorize!` registra também a decisão que permite (ADR 0383).
     sensitive: Option<Ident>,
+    /// `compress = false`: as respostas desta action saem sem gzip (ADR 0406).
+    compress: Option<LitBool>,
+    /// `decompress = true|false`: troca `web.request_decompression` só nesta action (ADR 0409).
+    decompress: Option<LitBool>,
 }
 
 /// Uma data `AAAA-MM-DD` que existe no calendário (anos 1970 a 9999), como as de
@@ -187,6 +191,8 @@ impl Parse for ActionArgs {
         let mut sunset: Option<LitStr> = None;
         let mut deprecation_link: Option<LitStr> = None;
         let mut sensitive: Option<Ident> = None;
+        let mut compress: Option<LitBool> = None;
+        let mut decompress: Option<LitBool> = None;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
@@ -270,6 +276,34 @@ impl Parse for ActionArgs {
                         return Err(syn::Error::new(key.span(), format!("`{key}` repetido")));
                     }
                 }
+                "compress" => {
+                    let lit: LitBool = input.parse().map_err(|_| {
+                        syn::Error::new(
+                            key.span(),
+                            "`compress` recebe `false`: `#[action(GET \"/..\", compress = false)]`",
+                        )
+                    })?;
+                    if lit.value {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "`compress = true` é o padrão (`web.compression`); declare só `compress = false`",
+                        ));
+                    }
+                    if compress.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`compress` repetido"));
+                    }
+                }
+                "decompress" => {
+                    let lit: LitBool = input.parse().map_err(|_| {
+                        syn::Error::new(
+                            key.span(),
+                            "`decompress` recebe `true` ou `false`: `#[action(POST \"/..\", decompress = true)]`",
+                        )
+                    })?;
+                    if decompress.replace(lit).is_some() {
+                        return Err(syn::Error::new(key.span(), "`decompress` repetido"));
+                    }
+                }
                 "deprecation_link" => {
                     let lit: LitStr = input.parse()?;
                     check_link(&lit.value())
@@ -282,7 +316,7 @@ impl Parse for ActionArgs {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", sensitive, body_limit = \"10MB\", timeout = \"60s\", rate_limit = \"5/min\", deprecated = \"AAAA-MM-DD\", sunset = \"AAAA-MM-DD\" e deprecation_link = \"https://…\""
+                            "argumento desconhecido `{other}`; aceitos nesta versão: name = \"…\", skip_authz = \"motivo\", sensitive, body_limit = \"10MB\", timeout = \"60s\", rate_limit = \"5/min\", compress = false, decompress = true|false, deprecated = \"AAAA-MM-DD\", sunset = \"AAAA-MM-DD\" e deprecation_link = \"https://…\""
                         ),
                     ));
                 }
@@ -313,6 +347,8 @@ impl Parse for ActionArgs {
             sunset,
             deprecation_link,
             sensitive,
+            compress,
+            decompress,
         })
     }
 }
@@ -404,6 +440,11 @@ fn expand_action(args: ActionArgs, mut func: ItemFn) -> syn::Result<proc_macro2:
     };
 
     let sensitive = args.sensitive.is_some();
+    let compress = args.compress.is_none();
+    let decompress = match args.decompress {
+        Some(lit) => quote!(::core::option::Option::Some(#lit)),
+        None => quote!(::core::option::Option::None),
+    };
     if sensitive {
         rewrite_sensitive_block(&mut func.block, &route_name);
     }
@@ -461,6 +502,8 @@ fn expand_action(args: ActionArgs, mut func: ItemFn) -> syn::Result<proc_macro2:
             body_limit: #body_limit,
             timeout: #timeout,
             rate_limit: #rate_limit,
+            compress: #compress,
+            decompress: #decompress,
             deprecated: #deprecated,
             webhook: #webhook,
             api: #api,
@@ -1378,6 +1421,36 @@ mod action_tests {
             let err = expand(args, quote!({ Ok(1) })).unwrap_err();
             assert!(err.contains("timeout"), "{err}");
         }
+    }
+
+    #[test]
+    fn decompress_takes_true_or_false_once() {
+        let body = quote!({ Ok(1) });
+        let on = expand(quote!(POST "/x", decompress = true), body.clone()).expect("aceito");
+        assert!(on.contains("decompress : :: core :: option :: Option :: Some (true)"), "{on}");
+        let off = expand(quote!(POST "/x", decompress = false), body.clone()).expect("aceito");
+        assert!(off.contains("decompress : :: core :: option :: Option :: Some (false)"), "{off}");
+        let unset = expand(quote!(POST "/x"), body.clone()).expect("aceito");
+        assert!(unset.contains("decompress : :: core :: option :: Option :: None"), "{unset}");
+        let err = expand(quote!(POST "/x", decompress = "sim"), body.clone()).unwrap_err();
+        assert!(err.contains("`decompress` recebe `true` ou `false`"), "{err}");
+        let err = expand(quote!(POST "/x", decompress = true, decompress = true), body).unwrap_err();
+        assert!(err.contains("`decompress` repetido"), "{err}");
+    }
+
+    #[test]
+    fn compress_takes_only_false() {
+        let body = quote!({ Ok(1) });
+        let off = expand(quote!(GET "/x", compress = false), body.clone()).expect("aceito");
+        assert!(off.contains("compress : false"), "{off}");
+        let on = expand(quote!(GET "/x"), body.clone()).expect("aceito");
+        assert!(on.contains("compress : true"), "o padrão comprime: {on}");
+        let err = expand(quote!(GET "/x", compress = true), body.clone()).unwrap_err();
+        assert!(err.contains("é o padrão"), "{err}");
+        let err = expand(quote!(GET "/x", compress = "no"), body.clone()).unwrap_err();
+        assert!(err.contains("`compress` recebe `false`"), "{err}");
+        let err = expand(quote!(GET "/x", compress = false, compress = false), body).unwrap_err();
+        assert!(err.contains("`compress` repetido"), "{err}");
     }
 
     #[test]

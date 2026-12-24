@@ -27,6 +27,20 @@ pub struct DataMigrationPlan {
 /// `rors generate data_migration <NomeEmCamel>`.
 pub fn data_migration(root: &Path, name: &str, now: u64) -> Result<DataMigrationPlan> {
     require_database(root)?;
+    let mut plan = Plan::default();
+    let warnings = plan_data_migration(&mut plan, root, name, now, body)?;
+    Ok(DataMigrationPlan { plan, warnings })
+}
+
+/// Planeja a migration de dados `name` com o corpo de `body(carimbo, nome, arquivo)`, o
+/// `mod.rs` da pasta e, na primeira vez, o módulo em `src/lib.rs`. Devolve os avisos.
+pub(super) fn plan_data_migration(
+    plan: &mut Plan,
+    root: &Path,
+    name: &str,
+    now: u64,
+    body: impl FnOnce(&str, &str, &str) -> String,
+) -> Result<Vec<String>> {
     fields::check_camel("nome de migration de dados", name)?;
     let label = name.to_snake_case();
     if fields::is_keyword(&label) {
@@ -42,7 +56,6 @@ pub fn data_migration(root: &Path, name: &str, now: u64) -> Result<DataMigration
     let module = format!("d{stamp}_{label}");
     let file = format!("{DIR}/{module}.rs");
 
-    let mut plan = Plan::default();
     plan.create(root, &file, body(&stamp, &label, &file))?;
     let current = plan.current(root, MOD)?.unwrap_or_else(|| MOD_HEADER.to_owned());
     plan.put(root, MOD, append_line(&current, &format!("mod {module};"), "mod "));
@@ -65,7 +78,7 @@ pub fn data_migration(root: &Path, name: &str, now: u64) -> Result<DataMigration
             )),
         }
     }
-    Ok(DataMigrationPlan { plan, warnings })
+    Ok(warnings)
 }
 
 const MOD_HEADER: &str = "//! Migrations de dados (`rors db data`, docs/04 §4.11): cada arquivo processa um lote por\n\

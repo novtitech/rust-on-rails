@@ -35,6 +35,8 @@ struct RustField {
     not_blank: bool,
     /// `length(max = N)` no `#[validate(..)]` logo acima.
     max_len: Option<u32>,
+    /// `custom = <campo>_key_is_an_upload` logo acima: a coluna de um `attachment` (ADR 0439).
+    storage_key: bool,
 }
 
 /// Aviso da CLI sobre a ordenação da lista (ADR 0193).
@@ -89,7 +91,7 @@ pub fn api_with_warning(root: &Path, opts: &ApiOpts<'_>) -> Result<(Plan, Vec<&'
             names.record
         )
     })?;
-    let body_fields = form_fields.iter().map(|f| to_field(f, &records)).collect::<Result<Vec<_>>>()?;
+    let body_fields = form_fields.iter().map(|f| to_field(f, &records, &names.table)).collect::<Result<Vec<_>>>()?;
 
     let mut plan = Plan::default();
     let access = access(&plan, root, &names)?;
@@ -292,6 +294,18 @@ fn owned_api(root: &Path, names: &Names, body_fields: &[Field]) -> Result<OwnedA
             names.record
         );
     }
+    // As escritas da API reaproveitariam o `<Record>Input` sem conferir a pasta do dono de cada
+    // arquivo, que o `scaffold --owner` confere nas actions dele (ADR 0459).
+    // Pelos campos, não pelo texto do `actions.rs`: um `attachment` acrescentado à mão também conta.
+    if body_fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. })) {
+        bail!(
+            "`{}` tem dono e arquivo (`attachment`): a API com dono ainda não confere que cada chave é da pasta do \
+             dono, como as actions do `scaffold --owner`. Use as actions do scaffold, ou escreva a action da API \
+             chamando `{}_files_of` antes de gravar",
+            names.record,
+            names.table
+        );
+    }
     let fields: Vec<Field> = body_fields.iter().filter(|f| f.name != owner).cloned().collect();
     let refs = super::owned::references(root, names, &fields)?;
     Ok(OwnedApi { fields, refs })
@@ -321,6 +335,7 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
     let mut fields = Vec::new();
     let mut not_blank = false;
     let mut max_len = None;
+    let mut storage_key = false;
     for line in lines {
         let line = line.trim();
         if line.starts_with('}') {
@@ -330,6 +345,7 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
             if line.starts_with("#[validate(") {
                 not_blank |= line.contains("not_blank");
                 max_len = max_len.or_else(|| length_max(line));
+                storage_key |= line.contains("_key_is_an_upload)");
             }
             continue;
         }
@@ -337,9 +353,10 @@ fn struct_fields(content: &str, name: &str) -> Option<Vec<RustField>> {
             continue;
         };
         let ty = ty.trim().trim_end_matches(',').trim();
-        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank, max_len });
+        fields.push(RustField { name: field.trim().to_owned(), ty: ty.to_owned(), not_blank, max_len, storage_key });
         not_blank = false;
         max_len = None;
+        storage_key = false;
     }
     None
 }
@@ -380,12 +397,14 @@ fn enum_values(records: &str, name: &str) -> Option<Vec<String>> {
     None
 }
 
-fn to_field(field: &RustField, records: &str) -> Result<Field> {
+fn to_field(field: &RustField, records: &str, table: &str) -> Result<Field> {
     let (ty, nullable) = match field.ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
         Some(inner) => (inner.trim(), true),
         None => (field.ty.as_str(), false),
     };
     let kind = match ty {
+        // A chave de um arquivo: o teste gerado manda uma chave válida.
+        "String" if field.storage_key => Kind::Attachment { prefix: String::new(), accept: Vec::new() },
         "String" => Kind::String,
         "i32" => Kind::Integer,
         "i64" => Kind::BigInt,
@@ -394,6 +413,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
         "Date" => Kind::Date,
         "Timestamp" => Kind::DateTime,
         "Vec<u8>" => Kind::Binary,
+        "Uuid" | "rors::record::Uuid" => Kind::Uuid,
         // O teste gerado manda um objeto qualquer: só cabe num `Json` de `serde_json::Value`.
         "Json<Value>"
         | "Json<serde_json::Value>"
@@ -409,7 +429,7 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
             }
             _ => bail!(
                 "o campo `{}: {}` do changeset não tem um tipo que o teste gerado saiba preencher; use os tipos \
-                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, Json<serde_json::Value>, <Record>Id)",
+                 dos geradores (String, i32, i64, f64, bool, Date, Timestamp, Uuid, Json<serde_json::Value>, <Record>Id)",
                 field.name,
                 field.ty
             ),
@@ -417,9 +437,17 @@ fn to_field(field: &RustField, records: &str) -> Result<Field> {
     };
     let name = match kind {
         Kind::References { .. } => field.name.trim_end_matches("_id").to_owned(),
+        Kind::Attachment { .. } => field.name.strip_suffix("_key").unwrap_or(&field.name).to_owned(),
         _ => field.name.clone(),
     };
     let limit = if kind == Kind::String { field.max_len } else { None };
+    // A chave de exemplo do teste fica no prefixo que a validação gerada exige.
+    let kind = match kind {
+        Kind::Attachment { .. } => {
+            Kind::Attachment { prefix: super::fields::attachment_prefix(table, &name), accept: Vec::new() }
+        }
+        other => other,
+    };
     Ok(Field { name, kind, nullable, unique: false, index: false, default: None, limit })
 }
 
@@ -878,8 +906,20 @@ mod tests {
         assert_eq!(
             fields,
             [
-                RustField { name: "name".into(), ty: "String".into(), not_blank: true, max_len: Some(255) },
-                RustField { name: "notes".into(), ty: "Option<String>".into(), not_blank: false, max_len: None },
+                RustField {
+                    name: "name".into(),
+                    ty: "String".into(),
+                    not_blank: true,
+                    max_len: Some(255),
+                    storage_key: false,
+                },
+                RustField {
+                    name: "notes".into(),
+                    ty: "Option<String>".into(),
+                    not_blank: false,
+                    max_len: None,
+                    storage_key: false,
+                },
             ]
         );
         assert!(struct_fields(content, "Product").is_none(), "prefixo não basta");
@@ -899,7 +939,11 @@ mod tests {
     #[test]
     fn rust_types_map_back_to_generator_fields() {
         let field = |name: &str, ty: &str| {
-            to_field(&RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None }, "")
+            to_field(
+                &RustField { name: name.into(), ty: ty.into(), not_blank: false, max_len: None, storage_key: false },
+                "",
+                "products",
+            )
         };
         let reference = field("category_id", "CategoryId").unwrap();
         assert_eq!(reference.name, "category");

@@ -4,6 +4,7 @@
 pub mod action;
 mod app;
 mod bridge;
+mod byte_range;
 mod client_ip;
 mod compression;
 mod contracts;
@@ -13,6 +14,7 @@ mod current;
 mod db_console;
 mod db_lifecycle;
 mod db_query;
+mod decompression;
 mod deprecation;
 mod download;
 mod error;
@@ -23,6 +25,7 @@ mod fields;
 mod filter;
 mod flash;
 mod headers;
+mod health;
 pub mod html;
 mod http_date;
 mod idempotency;
@@ -54,12 +57,14 @@ mod tenant;
 pub mod testing;
 mod tls;
 mod trace_context;
+mod upload;
 mod vary;
 pub mod webhook;
 
 pub use action::{ActionDef, ActionKind, HttpMethod, RouteDeprecation, RouteInfo, RouteTable};
 pub use app::{App, AppBuilder, BootError, BootHookError, init_tracing, run};
 pub use bridge::{Page, PartialReload};
+pub use byte_range::{ByteRange, RangeResolution};
 pub use client_ip::ClientIp;
 pub use contracts::TypeScriptFile;
 pub use cookies::{Cookie, Cookies};
@@ -88,6 +93,7 @@ pub use sse::{
 pub use stream_body::{
     ChunkReceiver, ChunkSender, ClientGone, MAX_STREAM_CHANNEL_CAPACITY, Ndjson, StreamAborted, StreamBody,
 };
-pub use tenant::ResolveTenant;
+pub use tenant::{ResolveTenant, tenant_subdomain};
 pub use trace_context::TraceContext;
+pub use upload::{MAX_PARTS, MAX_TEXT_PART_BYTES, Multipart, Part};
 pub use webhook::{Webhook, WebhookDeliveries, WebhookSource};

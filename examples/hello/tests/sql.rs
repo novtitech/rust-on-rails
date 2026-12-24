@@ -182,6 +182,10 @@ async fn db_lint_warns_about_sql_queries_that_read_a_removed_column() {
     );
     // Apagada, a coluna marcada deixa de ter o aviso da marca: o de cima já cobre.
     assert!(!findings.iter().any(|f| f.rule == "sql_reads_deprecated_column"), "{findings:#?}");
+    // A coluna é marcada por `CategorySwitched`: apagá-la é o contract, e o aviso sai aceito (ADR 0412).
+    let drop = findings.iter().find(|f| f.rule == "drop_column").expect("o achado do `drop_column`");
+    let reason = drop.allowed.as_deref().expect("aceito pela marca");
+    assert!(reason.contains("contract do expand/contract") && reason.contains("`CategorySwitched`"), "{reason}");
 }
 
 #[tokio::test]

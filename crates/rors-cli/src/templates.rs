@@ -443,6 +443,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Nova migration | `rors generate migration CreateProducts name:string` (ou `AddSkuToProducts sku:string:null`) |
 | Novo Record (tabela, changeset, factory e teste) | `rors generate model Product name:string price_cents:integer`. Em testes e seeds, crie linhas com `<app>::seeds::factories::create_product(1, &db).await?` (`db/seeds/factories.rs`) |
 | Recurso JSON completo (Record, 5 actions e teste HTTP) | `rors generate resource Product name:string price_cents:integer` |
+| Renomear uma coluna sem janela (expand/contract) | `rors generate rename_column Product stock quantity`: a coluna nova, o `dual_write` no Record e a migration de dados que copia em lotes; publique, rode `rors db data` e só depois troque o campo |
 | API JSON versionada para um Record existente (`/api/v1/<tabela>`, `<Record>Resource`, policy da fatia e teste) | `rors generate api Product` (`--version v2` para a próxima). Tire do `ProductResource` os campos que não devem sair |
 | CRUD com páginas (preset fullstack: 7 actions, páginas em `web/src/pages/<tabela>/`, formulário, policy e teste) | `rors generate scaffold Product name:string price_cents:integer`, depois `rors db migrate` e `rors contracts`. Escreva a regra de `manage_<record>` em `policies.rs` antes de publicar: a gerada só libera escrita no desenvolvimento local, e o `rors verify` avisa enquanto ela estiver pendente. Para dados de cada usuário (com `rors generate auth`), use `--owner`: o dono vem da sessão, a lista é só dele e a policy compara o dono |
 | Autenticação (cadastro, login, logout, troca e redefinição de senha por e-mail, sessões no banco) | `rors generate auth`; numa action, exija login com `crate::features::accounts::current_user(&ctx, &session).await?`. O reset envia e-mail por job: em produção, `app.url`, `mailer.*` e o worker (`<app> worker`) |
@@ -450,6 +451,7 @@ pub const AGENTS_DB_ROWS: &str = "| Aplicar migrations | `rors db migrate` (`ror
 | Confirmação de e-mail (link de uso único por e-mail, só o hash no banco, confirmação do endereço atual) | `rors generate email-confirmation` (depois do `auth`); numa action que exige o e-mail confirmado, `crate::features::accounts::confirmed_user(&ctx, &session)` (`403` sem a confirmação); envie o link com o job `SendEmailConfirmation { user_id }` |
 | Login por link enviado ao e-mail (link de uso único de 15 minutos, só o hash no banco, mesma resposta exista ou não a conta) | `rors generate magic-link` (depois do `auth`): `POST /magic_link` (`{\"email\"}`) envia o link por job, e `PUT /magic_link` (`{\"token\"}`) faz login; com as páginas do `auth`, a página `/magic_link/edit` |
 | Papéis e permissões (RBAC: enum `Perm` com a chave de cada permissão, tabelas `roles`, `role_permissions` e `user_roles`) | `rors generate rbac` (depois do `auth`): acrescente uma variante ao `Perm` por permissão (`#[perm(\"orders.refund\")]`, a chave não muda), e na action `authorize!(crate::features::accounts::permissions_of(user.id, &ctx.db()).await?.require(Perm::OrdersRefund))?;`. `GET /permissions` lista as da conta logada |
+| Organizações como tenant (multi-tenant por linha: tabelas `organizations` e `memberships`, o tenant pelo subdomínio de `app.url`) | `rors generate tenant` (depois do `auth`): marque os Records de cada organização com `#[record(tenant = \"organization_id\")]`; o resolvedor `OrganizationTenant` só deixa os membros entrarem (`404` para os demais), e fora do tenant esses Records falham (`RORS-DB-044`). Crie organizações com `create_organization` e membros com `add_member`; `rors check tenant` lista os Records com tenant |
 | Job em segundo plano (struct com `Perform`, teste, `.jobs()` e a fila se faltarem) | `rors generate job orders SendInvoice` (`--cron \"30 3 * * *\"` para agendar, em UTC); enfileire na transação da action com `SendInvoice { id }.enqueue(&mut tx).await?`. Em produção, rode `<app> worker` |
 | E-mail com templates (struct, `templates/<email>.txt` e `.html`, teste) | `rors generate mailer accounts boas_vindas`; troque o campo `name` pelos dados do e-mail e envie com `BoasVindasMail { .. }.to_mail(&locale, &email)?.deliver_later(&mut tx).await?` (o assunto fica em `config/locales/<idioma>/mailers.ftl`). O HTML escapa os valores; o preview aparece no painel `/_rors/mail` |
 | Autorização | Policy = função que devolve `Decision` (`Decision::from(user.id == post.author_id).with_reason(\"author_only\")`); na action, a instrução `authorize!(policy::update(&user, &post))?;` (`403`). Com corpo JSON, receba `body: Body<Form>` e chame `let form = body.parse()?;` depois do `authorize!` (`403` antes de `422`). Actions que não decidem acesso a dados de terceiros: `#[action(POST \"/x\", skip_authz = \"motivo\")]`. `rors check authz` lista as actions de comando sem nenhum dos dois |
@@ -468,6 +470,14 @@ rors g resource Product name:string price_cents:integer   # tabela, Record, acti
 
 // --- Preset `fullstack`: frontend React/Vite/Tailwind em `web/` pelo Bridge (ADR 0017). ---
 
+/// `uploadFile` do `@rors/react` (ADR 0440): o `scaffold` com `attachment` o cria nos projetos
+/// gerados antes dele.
+pub const RORS_UPLOAD_TS: &str = include_str!("templates/web/src/rors/upload.ts");
+
+/// O `uploadFile` do ADR 0440, sem o envio direto: o `scaffold` o troca pelo atual enquanto
+/// intacto (ADR 0454).
+pub const RORS_UPLOAD_TS_0440: &str = include_str!("templates/legacy/upload-0440.ts");
+
 /// Arquivos de `web/` (caminho relativo à raiz do projeto, conteúdo).
 pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/package.json", include_str!("templates/web/package.json")),
@@ -478,9 +488,11 @@ pub const WEB_FILES: &[(&str, &str)] = &[
     ("web/src/layouts/nav.ts", include_str!("templates/web/src/layouts/nav.ts")),
     ("web/src/rors/index.ts", include_str!("templates/web/src/rors/index.ts")),
     ("web/src/rors/app.tsx", include_str!("templates/web/src/rors/app.tsx")),
+    ("web/src/rors/layouts.ts", include_str!("templates/web/src/rors/layouts.ts")),
     ("web/src/rors/form.ts", include_str!("templates/web/src/rors/form.ts")),
     ("web/src/rors/http.ts", include_str!("templates/web/src/rors/http.ts")),
     ("web/src/rors/shared.ts", include_str!("templates/web/src/rors/shared.ts")),
+    ("web/src/rors/upload.ts", RORS_UPLOAD_TS),
     ("web/src/pages/Home.tsx", include_str!("templates/web/src/pages/Home.tsx")),
     ("web/src/styles/app.css", include_str!("templates/web/src/styles/app.css")),
 ];
@@ -721,6 +733,7 @@ config/credentials/*.key
 db/*.sqlite3*
 web/node_modules
 public/build
+storage
 .rors
 .claude
 Dockerfile

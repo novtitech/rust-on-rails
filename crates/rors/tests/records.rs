@@ -463,6 +463,36 @@ pub struct MemoWithItems {
     pub items: Vec<NewMemoItem>,
 }
 
+/// Colunas UUID (ADR 0417): uma obrigatória e única, outra anulável.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tokens")]
+pub struct Token {
+    pub id: TokenId,
+    pub public_id: rors::record::Uuid,
+    pub parent: Option<rors::record::Uuid>,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Token)]
+pub struct NewToken {
+    pub public_id: rors::record::Uuid,
+    pub parent: Option<rors::record::Uuid>,
+}
+
+/// A mesma tabela lida como texto, para gravar no `BLOB` do SQLite um valor que não é UUID.
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "tokens", columns = "raw_tokens")]
+pub struct RawToken {
+    pub id: RawTokenId,
+    pub public_id: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = RawToken)]
+pub struct NewRawToken {
+    pub public_id: String,
+}
+
 /// Coluna JSON (ADR 0359): um tipo próprio e um documento livre opcional.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Specs {
@@ -574,7 +604,7 @@ pub struct NewOrg {
 }
 
 #[derive(Record, Debug, Clone, PartialEq)]
-#[record(table = "issues", tenant = "account_id", has_many(Remark))]
+#[record(table = "issues", tenant = "account_id", has_many(Remark), many_to_many(Label, join_table = "issue_labels"))]
 pub struct Issue {
     pub id: IssueId,
     pub account_id: OrgId,
@@ -621,6 +651,21 @@ pub struct NewRemark {
     pub body: String,
 }
 
+/// Etiqueta de um tenant, ligada aos tickets pela junção `issue_labels` (ADR 0407).
+#[derive(Record, Debug, Clone, PartialEq)]
+#[record(table = "labels", tenant = "account_id")]
+pub struct Label {
+    pub id: LabelId,
+    pub account_id: OrgId,
+    pub name: String,
+}
+
+#[derive(Changeset, Debug)]
+#[changeset(for = Label)]
+pub struct NewLabel {
+    pub name: String,
+}
+
 fn schema(m: &mut Migration) {
     m.create_table("orgs", |t| {
         t.string("name");
@@ -635,6 +680,16 @@ fn schema(m: &mut Migration) {
         t.references("account_id", "orgs");
         t.string("body");
     });
+    m.create_table("labels", |t| {
+        t.references("account_id", "orgs");
+        t.string("name");
+    });
+    m.add_index("labels", &["account_id"]);
+    m.create_table("issue_labels", |t| {
+        t.references("issue_id", "issues");
+        t.references("label_id", "labels");
+    });
+    m.add_unique_index("issue_labels", &["issue_id", "label_id"]);
     m.create_table("bins", |t| {
         t.string("label").unique();
         t.integer("stock");
@@ -644,6 +699,10 @@ fn schema(m: &mut Migration) {
     m.create_table("gadgets", |t| {
         t.json("specs");
         t.json("extra").nullable();
+    });
+    m.create_table("tokens", |t| {
+        t.uuid("public_id").unique();
+        t.uuid("parent").nullable();
     });
     m.create_table("memos", |t| {
         t.string("title");
@@ -772,11 +831,21 @@ impl Drop for DropSchema {
                 let section = DatabaseSection { url: base, ..Default::default() };
                 let admin = Db::connect_lazy(&section, std::path::Path::new(".")).ok()?;
                 // Um lock preso (transação esquecida por um teste) não pode travar a saída.
-                let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
-                let done = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
-                    .execute(admin.as_postgres()?)
-                    .await
-                    .ok();
+                #[cfg(feature = "postgres")]
+                let done = {
+                    let sql = format!("SET lock_timeout = '5s'; DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                    rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(sql))
+                        .execute(admin.as_postgres()?)
+                        .await
+                        .ok()
+                        .map(drop)
+                };
+                // Sem a feature `postgres`, não há schema para apagar.
+                #[cfg(not(feature = "postgres"))]
+                let done = {
+                    drop(schema);
+                    Some(())
+                };
                 admin.close().await;
                 done
             })
@@ -941,6 +1010,218 @@ async fn unique_violations_become_field_errors() {
         assert_eq!(fields(&err)["email"], ["já está em uso"], "{err}");
         assert_eq!(AppError::from(err).status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(Author::count(&db).await.unwrap(), 1);
+    })
+    .await;
+}
+
+/// `Tx::savepoint` desfaz só o que o bloco gravou quando ele falha, e a transação segue: no
+/// PostgreSQL, sem o savepoint, a inclusão recusada deixaria a transação abortada (ADR 0452).
+#[tokio::test]
+async fn a_savepoint_undoes_only_its_own_writes_and_keeps_the_transaction_usable() {
+    both("savepoint", |db| async move {
+        let applied = db
+            .transaction(async |tx| {
+                Author::create(author("Ana", "ana@exemplo.com"), &mut *tx).await?;
+                let duplicate = tx
+                    .savepoint(async |tx| {
+                        Author::create(author("Carla", "carla@exemplo.com"), &mut *tx).await?;
+                        Author::create(author("Outra Ana", "ANA@exemplo.com"), &mut *tx).await
+                    })
+                    .await;
+                assert!(duplicate.is_err(), "o e-mail repetido é recusado");
+                // Aninhado: o de dentro falha, o de fora mantém o que gravou.
+                tx.savepoint(async |tx| {
+                    Author::create(author("Bia", "bia@exemplo.com"), &mut *tx).await?;
+                    let inner =
+                        tx.savepoint(async |tx| Author::create(author("Ana 3", "ana@exemplo.com"), &mut *tx).await);
+                    assert!(inner.await.is_err());
+                    Ok::<_, DbError>(())
+                })
+                .await?;
+                Author::create(author("Dani", "dani@exemplo.com"), &mut *tx).await?;
+                Ok::<_, DbError>(true)
+            })
+            .await
+            .unwrap();
+        assert!(applied);
+        let mut names: Vec<String> = Author::all(&db).await.unwrap().into_iter().map(|a| a.name).collect();
+        names.sort();
+        assert_eq!(names, ["Ana", "Bia", "Dani"], "a Carla saiu com o savepoint que falhou");
+    })
+    .await;
+}
+
+/// `begin_with` e `transaction_with` abrem a transação no nível pedido; no SQLite, que já é
+/// serializável, o pedido não muda nada (ADR 0452).
+#[tokio::test]
+async fn transactions_start_with_the_requested_isolation() {
+    use rors::record::Isolation;
+    both("isolation", |db| async move {
+        #[cfg_attr(not(feature = "postgres"), expect(unused_variables, reason = "só o PostgreSQL confere o nível"))]
+        for (isolation, expected) in [
+            (Isolation::Serializable, "serializable"),
+            (Isolation::RepeatableRead, "repeatable read"),
+            (Isolation::ReadCommitted, "read committed"),
+        ] {
+            let mut tx = db.begin_with(isolation).await.unwrap();
+            #[cfg(feature = "postgres")]
+            if let Some(pg) = tx.as_postgres() {
+                let level: String =
+                    rors::record::sqlx::query_scalar("SHOW transaction_isolation").fetch_one(&mut **pg).await.unwrap();
+                assert_eq!(level, expected);
+            }
+            Author::create(author("Ana", "ana@exemplo.com"), &mut tx).await.unwrap();
+            tx.rollback().await.unwrap();
+        }
+        let created = db
+            .transaction_with(Isolation::Serializable, async |tx| Author::create(ana(), &mut *tx).await)
+            .await
+            .unwrap();
+        assert_eq!(Author::find(created.id, &db).await.unwrap(), created);
+    })
+    .await;
+}
+
+/// Provoca o conflito que o banco resolve desfazendo a transação (`RORS-DB-047`, ADR 0455). No
+/// PostgreSQL, outra conexão altera e confirma a linha que a transação já leu; no SQLite, outra
+/// conexão segura o banco (`BEGIN EXCLUSIVE`) e a transação desiste depois de 20 ms.
+struct Conflict {
+    db: Db,
+    lock: Option<rors::record::sqlx::pool::PoolConnection<rors::record::sqlx::Sqlite>>,
+}
+
+impl Conflict {
+    async fn new(db: &Db) -> Self {
+        Self { db: db.clone(), lock: None }
+    }
+
+    /// Antes da primeira leitura de `tx`: no SQLite, tranca o banco.
+    async fn arm(&mut self, tx: &mut rors::record::Tx) {
+        use rors::record::sqlx;
+        if let Some(sqlite) = self.db.as_sqlite() {
+            if self.lock.is_none() {
+                let mut lock = sqlite.acquire().await.unwrap();
+                sqlx::raw_sql("BEGIN EXCLUSIVE").execute(&mut *lock).await.unwrap();
+                self.lock = Some(lock);
+            }
+            sqlx::raw_sql("PRAGMA busy_timeout = 20").execute(&mut **tx.as_sqlite().unwrap()).await.unwrap();
+        }
+    }
+
+    /// Depois de `tx` ler `id`: no PostgreSQL, outra conexão altera a linha e confirma.
+    #[cfg_attr(not(feature = "postgres"), expect(unused_variables, reason = "só o PostgreSQL altera a linha"))]
+    async fn strike(&self, id: AuthorId) {
+        #[cfg(feature = "postgres")]
+        if self.db.as_postgres().is_some() {
+            let mut other = Author::find(id, &self.db).await.unwrap();
+            other.update(Rename { name: "Outra conexão".into() }, &self.db).await.unwrap();
+        }
+    }
+
+    /// Desfaz a trava do SQLite.
+    async fn release(&mut self) {
+        if let Some(mut lock) = self.lock.take() {
+            rors::record::sqlx::raw_sql("ROLLBACK").execute(&mut *lock).await.unwrap();
+        }
+    }
+}
+
+/// `transaction_with_retry` repete a transação inteira depois do conflito que o banco desfaz
+/// (`RORS-DB-047`), até o número de tentativas, e a última tentativa grava (ADR 0455).
+#[tokio::test]
+async fn transaction_with_retry_repeats_the_whole_transaction_after_a_conflict() {
+    use rors::record::Isolation;
+    both("retry", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let mut conflict = Conflict::new(&db).await;
+        let mut tries = 0;
+        let renamed = db
+            .transaction_with_retry(Isolation::Serializable, 3, async |tx| {
+                tries += 1;
+                if tries == 1 {
+                    conflict.arm(tx).await;
+                } else {
+                    conflict.release().await;
+                }
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                if tries == 1 {
+                    conflict.strike(ana.id).await;
+                }
+                current.update(Rename { name: format!("Ana {tries}") }, &mut *tx).await?;
+                Ok::<_, DbError>(current)
+            })
+            .await
+            .unwrap();
+        assert_eq!((tries, renamed.name.as_str()), (2, "Ana 2"), "a segunda tentativa grava");
+        assert_eq!(Author::find(ana.id, &db).await.unwrap().name, "Ana 2");
+
+        // Conflito em toda tentativa: desiste na última, com `RORS-DB-047`, e nada fica gravado.
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 2, async |tx| {
+                tries += 1;
+                conflict.arm(tx).await;
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                conflict.strike(ana.id).await;
+                current.update(Rename { name: "Nunca".into() }, &mut *tx).await?;
+                Ok::<_, DbError>(current)
+            })
+            .await
+            .unwrap_err();
+        conflict.release().await;
+        assert_eq!(tries, 2);
+        assert!(matches!(err, DbError::SerializationFailure { .. }), "{err}");
+        assert!(err.to_string().starts_with("[RORS-DB-047]"), "{err}");
+        assert_ne!(Author::find(ana.id, &db).await.unwrap().name, "Nunca");
+    })
+    .await;
+}
+
+/// Pelo `?`, o conflito chega ao `AppError` como `409` com `RORS-DB-047`, que também é repetido;
+/// os outros erros voltam na primeira tentativa (ADR 0455).
+#[tokio::test]
+async fn transaction_with_retry_repeats_only_conflicts_and_they_become_409() {
+    use rors::record::Isolation;
+    both("retry_app", |db| async move {
+        let ana = Author::create(ana(), &db).await.unwrap();
+        let mut conflict = Conflict::new(&db).await;
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 2, async |tx| {
+                tries += 1;
+                conflict.arm(tx).await;
+                let mut current = Author::find(ana.id, &mut *tx).await?;
+                conflict.strike(ana.id).await;
+                current.update(Rename { name: "Nunca".into() }, &mut *tx).await?;
+                Ok::<_, AppError>(())
+            })
+            .await
+            .unwrap_err();
+        conflict.release().await;
+        assert_eq!(tries, 2, "o `AppError` do conflito também é repetido");
+        assert_eq!((err.status(), err.code()), (rors::axum::http::StatusCode::CONFLICT, "RORS-DB-047"));
+        assert!(!err.detail().contains("serialize") && !err.detail().contains("locked"), "{}", err.detail());
+
+        // Um erro de validação não é conflito: volta na primeira tentativa.
+        let mut tries = 0;
+        let err = db
+            .transaction_with_retry(Isolation::Serializable, 5, async |tx| {
+                tries += 1;
+                Author::create(author("Outra", "ana@exemplo.com"), &mut *tx).await?;
+                Ok::<_, AppError>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!((tries, err.code()), (1, "RORS-VAL-001"));
+        // `0` tentativas vale como uma.
+        let mut tries = 0;
+        db.transaction_with_retry(Isolation::ReadCommitted, 0, async |_tx| {
+            tries += 1;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(tries, 1);
     })
     .await;
 }
@@ -1321,6 +1602,52 @@ async fn a_json_column_round_trips_a_typed_value_and_refuses_what_does_not_fit()
         assert!(message.starts_with("[RORS-DB-003]") && message.contains("gadgets.specs"), "{message}");
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_uuid_column_round_trips_and_is_compared_in_the_canonical_form() {
+    both("uuid_column", |db| async move {
+        use rors::record::Uuid;
+        let first: Uuid = "0190B3C4-5D6E-7F80-9A1B-2C3D4E5F6A7B".parse().unwrap();
+        let saved = Token::create(NewToken { public_id: first, parent: None }, &db).await.unwrap();
+        assert_eq!(Token::find(saved.id, &db).await.unwrap(), saved, "o UUID volta igual");
+        assert_eq!(saved.parent, None, "a coluna anulável guarda `NULL`");
+
+        let child = Token::create(NewToken { public_id: Uuid::now_v7(), parent: Some(first) }, &db).await.unwrap();
+        let found = Token::query().filter(tokens::parent.eq(first)).all(&db).await.unwrap();
+        assert_eq!(found.iter().map(|t| t.id).collect::<Vec<_>>(), [child.id], "a comparação usa o mesmo valor");
+        let by_id = Token::find_by(tokens::public_id.eq(first), &db).await.unwrap();
+        assert_eq!(by_id.id, saved.id);
+        let roots = Token::query().filter(tokens::parent.is_null()).count(&db).await.unwrap();
+        assert_eq!(roots, 1);
+        assert!(first < child.public_id, "0190… (2024) vem antes de um v7 de agora");
+
+        // A ordem do banco é a do valor: a versão 7 segue o tempo, nos dois dialetos.
+        let later = Token::create(NewToken { public_id: Uuid::now_v7(), parent: None }, &db).await.unwrap();
+        let ordered = Token::query().order(tokens::public_id.desc()).first(&db).await.unwrap().unwrap();
+        assert_eq!(ordered.id, later.id, "o mais novo vem primeiro");
+        // `sql!` aceita o `Uuid` como parâmetro.
+        let n = rors::sql!(unchecked: "SELECT COUNT(*) FROM tokens WHERE parent = {first}")
+            .fetch_scalar::<i64>(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        // A chave única vale para o valor, não para a grafia.
+        let err = Token::create(NewToken { public_id: first, parent: None }, &db).await.unwrap_err();
+        assert!(err.to_string().contains("public_id: já está em uso"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_uuid_column_with_something_else_is_a_read_error_in_sqlite() {
+    let test_db = sqlite().await;
+    let db = test_db.db.clone();
+    Migrator::with_migrations(db.clone(), [SCHEMA]).unwrap().migrate().await.unwrap();
+    let raw = RawToken::create(NewRawToken { public_id: "não-é-uuid".into() }, &db).await.unwrap();
+    let err = Token::find(Id::new(raw.id.get()), &db).await.unwrap_err();
+    let message = err.to_string();
+    assert!(message.starts_with("[RORS-DB-003]") && message.contains("tokens.public_id"), "{message}");
 }
 
 #[tokio::test]
@@ -1934,6 +2261,51 @@ async fn a_policy_scope_limits_reads_and_bulk_writes_to_what_the_subject_may_see
         assert_eq!(Post::find(ids[1], &db).await.unwrap().author_id, bia.id, "o post da Bia não muda");
         assert_eq!(scoped().delete_all_rows(&db).await.unwrap(), 2);
         assert_eq!(Post::query().count(&db).await.unwrap(), 1, "só o post da Bia fica");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn many_to_many_links_only_records_of_the_tenant_in_scope() {
+    use rors::record::tenant::with_tenant;
+
+    both("tenant_links", |db| async move {
+        let a = Org::create(NewOrg { name: "A".into() }, &db).await.unwrap();
+        let b = Org::create(NewOrg { name: "B".into() }, &db).await.unwrap();
+        let issue = |code: &str| NewIssue { code: code.into(), title: "x".into() };
+        let label = |name: &str| NewLabel { name: name.into() };
+        let ta = with_tenant(a.id, Issue::create(issue("A-1"), &db)).await.unwrap();
+        let la = with_tenant(a.id, Label::create(label("urgente"), &db)).await.unwrap();
+        let tb = with_tenant(b.id, Issue::create(issue("B-1"), &db)).await.unwrap();
+        let lb = with_tenant(b.id, Label::create(label("rede"), &db)).await.unwrap();
+
+        // Sem escopo, erro em vez de um vínculo sem conferência (ADR 0407).
+        let err = issues::labels.link(ta.id, la.id, &db).await.unwrap_err();
+        assert!(matches!(err, DbError::TenantMissing { .. }), "{err}");
+
+        with_tenant(a.id, async {
+            assert!(issues::labels.link(ta.id, la.id, &db).await.unwrap());
+            // O alvo ou a origem de outro tenant: o mesmo 404 de um id que não existe.
+            for err in [
+                issues::labels.link(ta.id, lb.id, &db).await.unwrap_err(),
+                issues::labels.link(tb.id, la.id, &db).await.unwrap_err(),
+                issues::labels.unlink(tb.id, lb.id, &db).await.unwrap_err(),
+            ] {
+                assert!(matches!(err, DbError::NotFound { .. }), "{err}");
+                assert_eq!(AppError::from(err).code(), "RORS-DB-012");
+            }
+            assert!(issues::labels.unlink(ta.id, la.id, &db).await.unwrap());
+        })
+        .await;
+
+        with_tenant(b.id, async {
+            assert!(issues::labels.link(tb.id, lb.id, &db).await.unwrap());
+            assert_eq!(tb.labels().all(&db).await.unwrap(), std::slice::from_ref(&lb));
+        })
+        .await;
+        // Nenhum vínculo atravessou os tenants: a junção só tem o do tenant B.
+        let links: i64 = rors::sql!(unchecked: "SELECT COUNT(*) FROM issue_labels").fetch_scalar(&db).await.unwrap();
+        assert_eq!(links, 1);
     })
     .await;
 }
@@ -2930,10 +3302,16 @@ async fn a_db_enum_is_stored_as_snake_case_text_and_filters_by_variant() {
         // Um valor fora da lista, gravado por fora, é erro de leitura que diz o que aceitar.
         let bogus = format!("UPDATE tickets SET state = 'bogus' WHERE id = {}", a.id.get());
         let update = rors::record::sqlx::raw_sql(rors::record::sqlx::AssertSqlSafe(bogus));
-        if db.dialect() == Dialect::Sqlite {
-            update.execute(db.as_sqlite().unwrap()).await.unwrap();
-        } else {
-            update.execute(db.as_postgres().unwrap()).await.unwrap();
+        match db.as_sqlite() {
+            Some(pool) => {
+                update.execute(pool).await.unwrap();
+            }
+            #[cfg(feature = "postgres")]
+            None => {
+                update.execute(db.as_postgres().unwrap()).await.unwrap();
+            }
+            #[cfg(not(feature = "postgres"))]
+            None => panic!("dialeto sem suporte neste teste"),
         }
         let err = Ticket::find(a.id, &db).await.unwrap_err().to_string();
         assert!(err.starts_with("[RORS-DB-003]") && err.contains("tickets.state"), "{err}");
@@ -4529,6 +4907,7 @@ async fn data_migrations_run_in_resumable_batches_exactly_once() {
 }
 
 /// Marca a bio de todos os autores num lote só.
+#[cfg(feature = "postgres")]
 fn mark_all_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__private::StepFuture<'_> {
     Box::pin(async move {
         if after.is_some() {
@@ -4543,6 +4922,7 @@ fn mark_all_step(tx: &mut rors::record::Tx, after: Option<i64>) -> rors::__priva
 /// ADR 0341: no PostgreSQL, um lote que espera um lock além de `with_lock_timeout` desiste com
 /// `RORS-DB-041`, só ele é desfeito, e a próxima execução retoma do mesmo cursor. Sem o prazo,
 /// o lote esperaria a transação da aplicação para sempre.
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_data_migration_batch_waiting_for_a_lock_gives_up_after_the_lock_timeout() {
     use rors::record::DataMigrator;

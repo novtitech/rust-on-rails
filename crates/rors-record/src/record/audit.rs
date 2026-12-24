@@ -254,6 +254,27 @@ impl<'c> Scoped<'c> {
         }
     }
 
+    /// Com `Ok`, confirma a transação própria; com `Err`, desfaz e espera o rollback terminar
+    /// antes de devolver o erro. Descartar a transação também a desfaz, mas o `sqlx` deixa o
+    /// rollback para depois, e até lá ela segura as travas: no SQLite em memória (cache
+    /// compartilhado), a requisição seguinte, em outra conexão, recebia `database table is
+    /// locked`. A emprestada fica com quem a abriu.
+    pub(crate) async fn finish<T>(self, result: Result<T, DbError>) -> Result<T, DbError> {
+        match result {
+            Ok(value) => self.commit().await.map(|()| value),
+            Err(e) => {
+                match self {
+                    #[cfg(feature = "sqlite")]
+                    Self::Sqlite(tx) => rollback(tx).await,
+                    #[cfg(feature = "postgres")]
+                    Self::Postgres(tx) => rollback(tx).await,
+                    Self::Borrowed(_) => {}
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Confirma a transação própria; a emprestada fica com quem a abriu. Descartado sem
     /// `commit` (por um erro com `?`), a transação própria é desfeita.
     pub(crate) async fn commit(self) -> Result<(), DbError> {
@@ -264,6 +285,32 @@ impl<'c> Scoped<'c> {
             #[cfg(feature = "postgres")]
             Self::Postgres(tx) => tx.commit().await.map_err(failed),
             Self::Borrowed(_) => Ok(()),
+        }
+    }
+}
+
+/// Desfaz `tx` e espera o rollback terminar. Se ele falhar, a conexão está com problema e o
+/// `sqlx` a fecha ao devolvê-la ao pool; o erro original da escrita é o que importa a quem chamou.
+pub(crate) async fn rollback<DB: sqlx::Database>(tx: sqlx::Transaction<'static, DB>) {
+    if let Err(e) = tx.rollback().await {
+        tracing::warn!(error = %e, "rollback da transação falhou; a conexão é descartada");
+    }
+}
+
+/// Com `Ok`, confirma `tx`; com `Err`, desfaz e espera o rollback terminar (como
+/// [`Scoped::finish`], para as transações próprias fora da auditoria).
+pub(crate) async fn finish_tx<DB: sqlx::Database, T>(
+    tx: sqlx::Transaction<'static, DB>,
+    result: Result<T, DbError>,
+) -> Result<T, DbError> {
+    match result {
+        Ok(value) => {
+            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
+            Ok(value)
+        }
+        Err(e) => {
+            rollback(tx).await;
+            Err(e)
         }
     }
 }

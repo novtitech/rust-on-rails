@@ -55,6 +55,8 @@ admin = false
 
 `rors new <nome> --preset <preset>` escolhe um conjunto inicial. Depois, qualquer item pode ser ligado ou desligado.
 
+> **Estado:** existem os presets `fullstack`, `api`, `minimal` e `microservice`, com os atalhos `--api` e `--microservice` ([ADR 0446](decisoes/0446-atalhos-api-e-microservice.md)). O `microservice` traz hoje a API sem `web/`, a fila de jobs, o `Dockerfile` e o compose com PostgreSQL ([ADR 0445](decisoes/0445-docker-no-rors-new.md)); o JWT de *resource server*, a mensageria e o i18n desligado da tabela abaixo são planejados. `enterprise` e `worker` também são planejados.
+
 | Módulo | `fullstack` (padrão) | `api` | `minimal` | `enterprise` | `microservice` | `worker` |
 |--------|:-:|:-:|:-:|:-:|:-:|:-:|
 | web / record / migrate | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ web |
@@ -133,7 +135,7 @@ flowchart LR
 | Ambiente | `config/production.toml`, variáveis `RORS__*` | `telemetry.otel.ratio = 0.05` em produção |
 | Fatia | `slice.toml` | `[slice.overrides] web.timeout = "30s"` na fatia `reports` |
 | Escopo de rotas | `routes.rs` | `r.scope("/admin", …).layer(...)` |
-| Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min")]` |
+| Action | Atributo | `#[action(timeout = "60s", body_limit = "50MB", rate_limit = "5/min", decompress = true)]` |
 | Tenant / usuário (runtime) | Feature flags (§17.7) | Novo checkout só para 10% dos tenants |
 
 > **Estado:** os três atributos já existem: `body_limit` ([ADR 0139](decisoes/0139-body-limit-por-action.md)), `timeout` ([ADR 0140](decisoes/0140-timeout-por-action.md)) e `rate_limit` ([ADR 0141](decisoes/0141-rate-limit-por-action.md)). A ordem entre eles é livre, depois do método e do path.
@@ -236,9 +238,11 @@ O desenvolvedor tem a palavra final, inclusive sobre segurança. A regra é: **p
 
 Nenhuma proteção é removida sem que exista uma linha de texto, em um arquivo versionado, explicando por quê.
 
-> **Estado (`[verify] skip`):** lida só do `rors.toml`. Cada etapa listada sai do `rors verify` como `skipped`, com o motivo "desligada em `[verify] skip` no rors.toml", no terminal e no `--json`, e o `rors ai report` mostra quais estão desligadas (`verify_skip` no JSON). Valem os nomes das etapas (`fmt`, `clippy`, `test`, `config`, `authz`, `security`, `crypto`, `boundaries`, `migrations`, `i18n`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`); `diff_coverage` ainda não existe. A etapa `protected` não pode ser pulada, porque é ela que exige a aprovação humana; pedir isso, ou um nome desconhecido, gera o aviso `RORS-CFG-002` no topo do relatório (`warnings`) e não desliga nada.
+> **Estado (`[verify] skip`):** lida só do `rors.toml`. Cada etapa listada sai do `rors verify` como `skipped`, com o motivo "desligada em `[verify] skip` no rors.toml", no terminal e no `--json`, e o `rors ai report` mostra quais estão desligadas (`verify_skip` no JSON). Valem os nomes das etapas (`fmt`, `clippy`, `test`, `config`, `authz`, `tenant`, `security`, `crypto`, `boundaries`, `migrations`, `i18n`, `contracts`, `web`, `quality`, `context`, `budgets` e `memory`); `diff_coverage` ainda não existe. A etapa `protected` não pode ser pulada, porque é ela que exige a aprovação humana; pedir isso, ou um nome desconhecido, gera o aviso `RORS-CFG-002` no topo do relatório (`warnings`) e não desliga nada.
 
 > **Estado (M4.1, [ADR 0012](decisoes/0012-protecoes-http-padrao.md)):** fora de `development` e `test`, `security.csrf.enabled = false`, `security.headers.enabled = false`, `security.headers.csp = ""` e `security.rate_limit.enabled = false` impedem o boot (`RORS-SEC-003`), a menos que o motivo esteja em `[security.allow_insecure]` (`csrf`, `headers`, `csp` ou `rate_limit`). O motivo precisa estar num arquivo versionado: um que venha de variável de ambiente é ignorado, com aviso. Um ambiente que o framework não reconhece, como `staging` ou `prod`, segue as regras de produção. Com o motivo, a aplicação sobe e registra um aviso. As isenções de CSRF por path usam `[[security.csrf.skip]]` com `reason` obrigatório (`RORS-SEC-004`). A aprovação por zonas protegidas já existe: com `[ai.protected]` no `rors.toml`, a etapa `protected` do `rors verify` trata como protegido todo `config/*.toml` cujo `[security.allow_insecure]` ou `[[security.csrf.skip]]` mudou desde a base, mesmo fora de `paths`, e falha com `RORS-AI-001` sem `Approved-By:` (um TOML inválido que cita essas isenções também conta). O aviso no build também existe: o `rors build` lista cada proteção desligada em `[security.allow_insecure]` fora de `development.toml` e `test.toml`, com o motivo (`insecure` no `--json`). O `rors check security` lista as exceções (`allow_insecure`, `csrf_skip` e `skip_authz`), cada uma com o motivo ([ADR 0137](decisoes/0137-check-security.md)). O log de auditoria também existe ([ADR 0136](decisoes/0136-log-de-auditoria.md)): o aviso do boot sai no alvo `rors.audit`, com `code = "RORS-SEC-003"`, `event = "security.insecure"`, `env`, `protection` (`csrf`, `csrf.token`, `headers`, `csp` ou `rate_limit`) e `reason`; o coletor o separa filtrando pelo alvo.
+>
+> O destino de webhook enviado com `outgoing_webhooks.<nome>.allow_private_networks = true` também vai ao log de auditoria no boot, fora de `development` e `test`. O registro leva `RORS-HOOK-005`, `event = "webhooks.private_networks"` e o nome do destino, sem a URL ([ADR 0429](decisoes/0429-auditoria-de-destino-aberto-a-redes-privadas.md)).
 
 ## 17.7 Feature flags da aplicação (runtime)
 

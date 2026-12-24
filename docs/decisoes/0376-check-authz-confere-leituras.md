@@ -39,7 +39,7 @@ O `rors check authz` do [ADR 0025](0025-policies-e-check-authz.md) só confere a
   - aditiva no `--json` (dois campos novos) e no `Authz` (um valor novo, num enum `#[non_exhaustive]`). Quem lia `authz` do `routes --json` e tratava valores desconhecidos como `unchecked`, como a documentação pedia, vê as leituras com `Load` como não conferidas até reconhecer `"scoped"`;
   - o texto do `scope` no `--json` mudou para dizer o que o aviso cobre.
 - **Fora deste incremento:**
-  - transformar o aviso em falha (talvez com uma opção, ou no CI);
+  - transformar o aviso em falha (talvez com uma opção, ou no CI) (chegou no ADR 0416, com `security.authz.reads_by_id = "deny"`);
   - o `scaffold` e a `api` gerarem a policy com `scope` (chegou no ADR 0377, para o `--owner`) e o `show` com `Load`;
   - outros nomes de parâmetro além de `{id}`.
 

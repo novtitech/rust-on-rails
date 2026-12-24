@@ -356,19 +356,25 @@ impl AppBuilder {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
 
+    /// Só a configuração, nas mesmas camadas do `build`, sem os ganchos de boot. Não consome
+    /// o builder: o `build` que vem depois lê as mesmas camadas.
+    pub(crate) fn load_config(&self) -> Result<Config, rors_core::ConfigError> {
+        let mut loader = ConfigLoader::new(self.resolve_root());
+        if let Some(env) = &self.env {
+            loader = loader.env(env.clone());
+        }
+        if let Some(vars) = &self.env_vars {
+            loader = loader.env_vars(vars.clone());
+        }
+        for (k, v) in &self.overrides {
+            loader = loader.set(k.clone(), v.clone());
+        }
+        loader.load()
+    }
+
     /// Carrega a configuração, valida serviços e rotas e monta o roteador.
     pub fn build(mut self) -> Result<App, BootError> {
-        let mut loader = ConfigLoader::new(self.resolve_root());
-        if let Some(env) = self.env.take() {
-            loader = loader.env(env);
-        }
-        if let Some(vars) = self.env_vars.take() {
-            loader = loader.env_vars(vars);
-        }
-        for (k, v) in self.overrides.drain(..) {
-            loader = loader.set(k, v);
-        }
-        let config = loader.load()?;
+        let config = self.load_config()?;
         if let Some(version) = self.version.as_deref().filter(|v| !valid_version(v)) {
             return Err(BootError::Version(version.to_owned()));
         }
@@ -404,6 +410,7 @@ impl AppBuilder {
         )
         .map_err(|e| BootError::Security(e.to_string()))?;
         Security::audit_insecure(&security_cfg, config.env());
+        Security::audit_outgoing_webhooks(&config.framework().outgoing_webhooks, config.env());
 
         let mut services = std::mem::take(&mut self.services);
         for hook in self.hooks.drain(..) {
@@ -460,6 +467,7 @@ impl AppBuilder {
         let table = RouteTable::collect(&reserved).map_err(BootError::Routes)?;
         if let Some(limiter) = &mut rate_limiter {
             limiter.resolve_actions(table.actions()).map_err(|e| BootError::Security(e.to_string()))?;
+            limiter.require_tenant_resolver(self.tenant.is_some()).map_err(|e| BootError::Security(e.to_string()))?;
         }
         let exposed = crate::security::csrf_exemption_problems(&security_cfg.csrf, table.actions());
         if !exposed.is_empty() {
@@ -582,11 +590,10 @@ impl AppBuilder {
             .route(&web.health_path, get(|| async { "ok" }))
             .fallback(|| async { AppError::not_found("Rota não encontrada.") })
             .with_state(ctx.clone());
-        let (security, rate_limiter, sessions) = (
-            Arc::new(security),
-            rate_limiter.map(Arc::new),
-            Arc::new(sessions.with_tenant(self.tenant.clone().map(|resolver| resolver.layer(&ctx)))),
-        );
+        let rate_limiter = rate_limiter.map(Arc::new);
+        let tenant = self.tenant.clone().map(|resolver| resolver.layer(&ctx, recorder.is_some(), rate_limiter.clone()));
+        let (security, sessions) =
+            (Arc::new(security), Arc::new(sessions.with_tenant(tenant).with_limiter(rate_limiter.clone())));
         let mut stack = crate::explain::Stack::new(
             &ctx,
             Arc::clone(&security),
@@ -619,6 +626,12 @@ impl AppBuilder {
                 timeout: web.timeout.as_duration(),
                 etag: web.etag,
                 compression: web.compression,
+                decompression: crate::decompression::Decompression::new(
+                    web.request_decompression,
+                    table.decompressions(),
+                    table.body_limits(),
+                )
+                .map(Arc::new),
                 idempotency: crate::idempotency::Idempotency::from_config(
                     &web.idempotency,
                     &ctx.config().framework().security.session.cookie_name,
@@ -919,6 +932,18 @@ pub(crate) fn init_tracing_with(log: &LogSection, stamp: crate::log_redaction::S
     }
 }
 
+/// O papel dos comandos que ficam no ar e escrevem o log do processo; os demais (`routes`,
+/// `db migrate`…) não ligam o log.
+fn process_role(words: &[&str]) -> Option<&'static str> {
+    match words {
+        [] | ["serve"] => Some("serve"),
+        ["all"] => Some("all"),
+        ["worker"] => Some("worker"),
+        ["scheduler"] => Some("scheduler"),
+        _ => None,
+    }
+}
+
 /// Variável que o `rors server` define ao subir a aplicação (ADR 0051): com `stdin`, o fim da
 /// entrada padrão também encerra a aplicação. A CLI segura a outra ponta do pipe, então a
 /// aplicação não sobrevive à CLI, nem quando ela recebe `SIGTERM` ou `SIGKILL` sozinha.
@@ -1016,10 +1041,28 @@ fn reads_by_id(infos: &[RouteInfo]) -> (usize, Vec<&RouteInfo>) {
     (scoped, unchecked)
 }
 
+/// O código com que o `check authz` falha, se falha: os comandos sem autorização vêm antes
+/// (`RORS-SEC-020`); as leituras por `{id}` sem decisão só falham com `reads_by_id = "deny"`
+/// (`RORS-SEC-022`, ADR 0416).
+fn authz_failure(
+    commands_unchecked: usize,
+    reads_unchecked: usize,
+    reads: rors_core::config::ReadsById,
+) -> Option<&'static str> {
+    if commands_unchecked > 0 {
+        Some("RORS-SEC-020")
+    } else if reads_unchecked > 0 && reads == rors_core::config::ReadsById::Deny {
+        Some("RORS-SEC-022")
+    } else {
+        None
+    }
+}
+
 /// `check authz` (ADR 0025): actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a
 /// instrução `authorize!(..)?;` nem `skip_authz`. Falha (`RORS-SEC-020`) se houver alguma; as
-/// `skip_authz` aparecem com o motivo, para revisão.
-fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
+/// `skip_authz` aparecem com o motivo, para revisão. Com `security.authz.reads_by_id = "deny"`
+/// (ADR 0416), falha também (`RORS-SEC-022`) por uma leitura por `{id}` que não decide acesso.
+fn check_authz(infos: &[RouteInfo], reads: rors_core::config::ReadsById, json: bool) -> ExitCode {
     use crate::policy::Authz;
     let commands: Vec<&RouteInfo> = infos.iter().filter(|r| r.kind == crate::ActionKind::Command).collect();
     fn item<'a>(r: &&'a RouteInfo) -> AuthzItem<'a> {
@@ -1042,7 +1085,10 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
     let reads_unchecked: Vec<AuthzItem<'_>> = reads_unchecked.iter().map(item).collect();
     // Todas as rotas (comandos e leituras): o "permitido" delas vai para a auditoria (ADR 0383).
     let sensitive: Vec<AuthzItem<'_>> = infos.iter().filter(|r| r.sensitive).map(|r| item(&r)).collect();
-    let ok = unchecked.is_empty();
+    let reads_denied = reads == rors_core::config::ReadsById::Deny && !reads_unchecked.is_empty();
+    let failure = authz_failure(unchecked.len(), reads_unchecked.len(), reads);
+    let ok = failure.is_none();
+    let code = failure.unwrap_or_default();
     if json {
         let mut report = serde_json::json!({
             "tool": "check.authz",
@@ -1054,15 +1100,16 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             "queries_not_checked": queries,
             "reads_scoped": reads_scoped,
             "reads_unchecked": reads_unchecked,
+            "reads_by_id": reads.as_str(),
             "sensitive": sensitive,
             "scope": AUTHZ_SCOPE,
         });
         if !ok && let Some(map) = report.as_object_mut() {
-            map.insert("code".into(), "RORS-SEC-020".into());
+            map.insert("code".into(), code.into());
         }
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
     } else {
-        if ok {
+        if unchecked.is_empty() {
             println!(
                 "✔ {} action(s) de comando: {authorized} com `authorize!`, {} com `skip_authz`",
                 commands.len(),
@@ -1084,7 +1131,19 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
                 println!("    {} {}  {}  \"{}\"", r.method, r.path, r.name, r.reason.unwrap_or_default());
             }
         }
-        if !reads_unchecked.is_empty() {
+        if reads_denied {
+            eprintln!(
+                "✗ [RORS-SEC-022] {} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (`security.authz.reads_by_id = \"deny\"`):",
+                reads_unchecked.len()
+            );
+            for r in &reads_unchecked {
+                eprintln!("  {} {}  {}  ({}:{})", r.method, r.path, r.name, r.file, r.line);
+            }
+            eprintln!(
+                "  Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
+                 `#[action(.., skip_authz = \"motivo\")]`."
+            );
+        } else if !reads_unchecked.is_empty() {
             println!(
                 "  ⚠ {} leitura(s) por `{{id}}` sem `Load` nem `authorize!` (aviso; confira se o registro é de terceiros):",
                 reads_unchecked.len()
@@ -1094,7 +1153,7 @@ fn check_authz(infos: &[RouteInfo], json: bool) -> ExitCode {
             }
             println!(
                 "    Leia pelo escopo da policy com `Load<Record, Policy>` ou, se o registro é público, declare \
-                 `#[action(.., skip_authz = \"motivo\")]`."
+                 `#[action(.., skip_authz = \"motivo\")]`. Para falhar por elas: `security.authz.reads_by_id = \"deny\"`."
             );
         }
         if !sensitive.is_empty() {
@@ -1134,6 +1193,10 @@ Comandos:
   all                       aplica as migrations e sobe o servidor com o worker e o agendador
                             no mesmo processo (apps pequenos)
   routes [--json]           lista as rotas
+  health                    confere se a instância desta máquina está pronta (GET web.ready_path);
+                            sai com 0 só com `200`: o healthcheck de um contêiner sem curl
+  health --live             confere só se o processo responde (GET web.health_path), mesmo com o
+                            banco fora do ar ou migrations pendentes
   config show [chave] [--origin] [--json]
                             mostra a configuração efetiva e de onde veio cada valor
   config explain <chave>    documentação de uma chave
@@ -1195,6 +1258,8 @@ pub(crate) struct Cli {
     limit: Option<usize>,
     /// `--tenant N`, de `jobs status`, `jobs failed`, `jobs retry` e `jobs discard` (ADRs 0397 a 0400).
     pub(crate) tenant: Option<i64>,
+    /// `--live`, de `health` (ADR 0478): sonda o `web.health_path`.
+    live: bool,
 }
 
 fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, Cli), String> {
@@ -1203,6 +1268,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
     let mut limit = None;
     let mut tenant = None;
     let mut allow_breaking = false;
+    let mut live = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1211,6 +1277,7 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
             "--check" => check = true,
             "--allow-breaking" => allow_breaking = true,
             "--write" => write = true,
+            "--live" => live = true,
             "--steps" => {
                 let n: u32 = it
                     .next()
@@ -1269,7 +1336,11 @@ fn parse_cli(mut builder: AppBuilder, args: Vec<String>) -> Result<(AppBuilder, 
                 .into(),
         );
     }
-    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit, tenant }))
+    // Sem a recusa, `serve --live` subiria o servidor e ignoraria a opção.
+    if live && positional.as_slice() != ["health"] {
+        return Err("`--live` só vale em `health` (`health --live`)".into());
+    }
+    Ok((builder, Cli { positional, json, origin, check, allow_breaking, steps, write, limit, tenant, live }))
 }
 
 /// Valor de configuração pronto para exibir, com segredos mascarados.
@@ -1769,6 +1840,21 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
         };
     }
 
+    if matches!(words.as_slice(), ["health"]) {
+        let probe = if cli.live { crate::health::Probe::Live } else { crate::health::Probe::Ready };
+        return crate::health::run(builder, probe).await;
+    }
+
+    // Os avisos do boot (`RORS-SEC-003`, as chaves `allow_insecure_*`) saem durante o `build`:
+    // sem o log ligado antes dele, eles se perdem. A configuração inválida fica para o `build`,
+    // que diz o que corrigir.
+    if let Some(role) = process_role(&words)
+        && let Ok(config) = builder.load_config()
+    {
+        let stamp = crate::log_redaction::Stamp::of_config(&config, role, builder.version.as_deref());
+        init_tracing_with(&config.framework().log, stamp);
+    }
+
     let app = match builder.build() {
         Ok(app) => app,
         Err(e) => {
@@ -1795,7 +1881,10 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["check", "authz"] => check_authz(&app.routes().infos(), cli.json),
+        ["check", "authz"] => {
+            let reads = app.ctx().config().framework().security.authz.reads_by_id;
+            check_authz(&app.routes().infos(), reads, cli.json)
+        }
         ["check", "sql"] => run_check_sql(&app, cli.json).await,
         ["check", "tenant"] => check_tenant(&app, cli.json),
         ["explain", "action", target] => crate::explain::run_action(&app, target, cli.json),
@@ -1894,6 +1983,16 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_by_id_fail_the_check_only_when_denied_and_commands_come_first() {
+        use rors_core::config::ReadsById::{Deny, Warn};
+        assert_eq!(super::authz_failure(0, 3, Warn), None, "padrão: aviso");
+        assert_eq!(super::authz_failure(0, 3, Deny), Some("RORS-SEC-022"));
+        assert_eq!(super::authz_failure(0, 0, Deny), None);
+        assert_eq!(super::authz_failure(2, 3, Deny), Some("RORS-SEC-020"), "os comandos vêm antes");
+        assert_eq!(super::authz_failure(2, 0, Warn), Some("RORS-SEC-020"));
+    }
+
     #[test]
     fn reads_by_id_count_the_scoped_and_list_the_ones_that_decide_nothing() {
         use crate::action::{ActionKind, RouteInfo};
@@ -2131,6 +2230,70 @@ mod tests {
         assert_eq!(stamp.commit, crate::metrics::build_commit());
         let bare = crate::log_redaction::Stamp::of_build();
         assert!(bare.service.is_none() && bare.env.is_none() && bare.role.is_none() && bare.service_version.is_none());
+    }
+
+    /// Tenant pelo cabeçalho fictício `x-t` (um número), para o teste dos logs por tenant.
+    struct LogTenant;
+
+    impl crate::ResolveTenant for LogTenant {
+        async fn resolve(_ctx: &Ctx, parts: &mut axum::http::request::Parts) -> Result<Option<i64>, AppError> {
+            Ok(parts.headers.get("x-t").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()))
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_logs_carry_and_filter_the_tenant_they_were_emitted_in() {
+        use axum::extract::ConnectInfo;
+        let dir = tempfile::tempdir().unwrap();
+        init_tracing("info", LogFormat::Pretty);
+        let builder = App::builder().root(dir.path()).env("development").tenant::<LogTenant>().routes(|r| {
+            r.route(
+                "/eco-tenant",
+                axum::routing::get(|| async {
+                    tracing::warn!(marker = "logs-tenant", "linha por tenant");
+                    "ok"
+                }),
+            )
+        });
+        let app = crate::testing::TestApp::new(builder);
+        for tenant in [Some("31"), Some("32"), None] {
+            let mut req = axum::http::Request::builder().uri("/eco-tenant");
+            if let Some(t) = tenant {
+                req = req.header("x-t", t);
+            }
+            let res = app.request(req.body(axum::body::Body::empty()).unwrap()).await;
+            assert_eq!(res.status, axum::http::StatusCode::OK);
+        }
+        let get = |uri: &str| {
+            let mut req = axum::http::Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap();
+            req.extensions_mut().insert(ConnectInfo("127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap()));
+            req
+        };
+        let marked = |body: &serde_json::Value| -> Vec<Option<i64>> {
+            body["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| l["fields"]["marker"] == "logs-tenant")
+                .map(|l| l["tenant"].as_i64())
+                .collect()
+        };
+        let all: serde_json::Value = app.request(get("/_rors/api/logs")).await.json();
+        assert_eq!(marked(&all), [None, Some(32), Some(31)], "sem tenant, o campo fica de fora: {all}");
+        let only: serde_json::Value = app.request(get("/_rors/api/logs?tenant=31")).await.json();
+        assert_eq!(only["tenant"], 31);
+        assert_eq!(marked(&only), [Some(31)], "{only}");
+        assert!(only["logs"].as_array().unwrap().iter().all(|l| l["tenant"] == 31), "só as do tenant: {only}");
+        let bad: serde_json::Value = app.request(get("/_rors/api/logs?tenant=0")).await.json();
+        assert!(bad["error"].as_str().is_some_and(|e| e.contains("?tenant=")), "{bad}");
+        assert_eq!(bad["logs"], serde_json::json!([]));
+
+        let page = app.request(get("/_rors?tenant=32")).await.text();
+        assert!(page.contains("<h2>Logs do tenant 32</h2>"), "{page}");
+        assert!(page.contains("<a href=\"/_rors?tenant=32#logs\">32</a>"), "a coluna leva ao filtro: {page}");
+        assert!(!page.contains("?tenant=31#logs"), "sem as linhas do outro tenant: {page}");
+        let page = app.request(get("/_rors?tenant=99")).await.text();
+        assert!(page.contains("Nenhuma linha de log do tenant 99."), "{page}");
     }
 
     #[tokio::test]

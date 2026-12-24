@@ -358,6 +358,60 @@ async fn a_blocking_job_keeps_its_lock_until_it_really_stops() {
     assert!(error.contains("não parou ao ser cancelado"), "{error}");
 }
 
+/// Um desligamento que chega com a reserva de um job já enviada ao banco não deixa o job preso
+/// como em execução (até `jobs.lock_timeout`): a reserva gravada chega ao worker, que o
+/// interrompe e devolve à fila. A tabela travada segura a reserva no meio; só no PostgreSQL.
+#[tokio::test]
+async fn a_shutdown_during_a_claim_does_not_strand_the_claimed_job() {
+    use rors::record::sqlx;
+
+    let Some((builder, _schema)) = on_postgres(hello::app()).await else { return };
+    let app = migrated(TestApp::new(builder.set("jobs.timeout", "50s").set("jobs.shutdown_timeout", "100ms"))).await;
+    enqueue(&app, "demorar").await;
+    let db = app.ctx().db();
+    let pool = db.as_postgres().expect("PostgreSQL");
+    let mut lock = pool.begin().await.expect("transação da trava");
+    // `SHARE` deixa as leituras passarem e segura o `UPDATE` da reserva.
+    sqlx::raw_sql("LOCK TABLE rors_jobs IN SHARE MODE").execute(&mut *lock).await.expect("trava a fila");
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let worker = {
+        let (admin, ctx) = (jobs(&app), app.ctx().clone());
+        tokio::spawn(async move {
+            admin
+                .work(
+                    ctx,
+                    Box::pin(async move {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+        })
+    };
+    // A reserva espera a trava: o `UPDATE` já está no banco.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE rors_jobs SET locked_at%'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("pg_stat_activity");
+        if waiting > 0 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "a reserva não chegou ao banco");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(()).expect("sinal de parada");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    lock.rollback().await.expect("solta a trava");
+    tokio::time::timeout(Duration::from_secs(5), worker).await.expect("o worker para").unwrap().unwrap();
+
+    let audit = queue(&app, "audit").await;
+    assert_eq!((audit.ready, audit.running), (1, 0), "o job reservado no desligamento volta à fila, pronto");
+}
+
 #[tokio::test]
 async fn shutdown_interrupts_long_jobs_and_returns_them_to_the_queue() {
     let (builder, _schema) = on_postgres(hello::app()).await.unzip();

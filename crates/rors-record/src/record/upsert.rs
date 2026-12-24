@@ -184,30 +184,33 @@ impl<C: Changeset> Upsert<C> {
             return run::<C>(conn, text, values).await;
         }
         let mut scope = crate::record::audit::Scoped::begin(conn).await?;
-        // No SQLite, a chave é procurada antes, na transação da auditoria: o SQLite serializa as
-        // escritas, e um escritor que mudasse a linha no meio faz esta transação falhar
-        // (`SQLITE_BUSY`) em vez de deixar a trilha errada.
-        let existed = match dialect {
-            crate::Dialect::Postgres => None,
-            _ => Some(key_exists(scope.conn(), table, &conflict, key).await?),
-        };
-        let row = fetch::<C>(scope.conn(), text, values).await?;
-        let record = C::Record::__decode(&row)?;
-        let inserted = match existed {
-            Some(existed) => !existed,
-            None => row.get::<bool>(table, INSERTED)?,
-        };
-        let (action, columns) = if inserted {
-            (crate::record::audit::AuditAction::Create, fields)
-        } else {
-            (crate::record::audit::AuditAction::Update, updated)
-        };
-        // Uma alteração que não grava nenhum campo não gera linha, como no `update`.
-        if inserted || !columns.is_empty() {
-            crate::record::audit::write(scope.conn(), table, record.id().get(), action, &columns).await?;
+        let result = async {
+            // No SQLite, a chave é procurada antes, na transação da auditoria: o SQLite serializa as
+            // escritas, e um escritor que mudasse a linha no meio faz esta transação falhar
+            // (`SQLITE_BUSY`) em vez de deixar a trilha errada.
+            let existed = match dialect {
+                crate::Dialect::Postgres => None,
+                _ => Some(key_exists(scope.conn(), table, &conflict, key).await?),
+            };
+            let row = fetch::<C>(scope.conn(), text, values).await?;
+            let record = C::Record::__decode(&row)?;
+            let inserted = match existed {
+                Some(existed) => !existed,
+                None => row.get::<bool>(table, INSERTED)?,
+            };
+            let (action, columns) = if inserted {
+                (crate::record::audit::AuditAction::Create, fields)
+            } else {
+                (crate::record::audit::AuditAction::Update, updated)
+            };
+            // Uma alteração que não grava nenhum campo não gera linha, como no `update`.
+            if inserted || !columns.is_empty() {
+                crate::record::audit::write(scope.conn(), table, record.id().get(), action, &columns).await?;
+            }
+            Ok(record)
         }
-        scope.commit().await?;
-        Ok(record)
+        .await;
+        scope.finish(result).await
     }
 }
 

@@ -260,7 +260,124 @@ impl Db {
             Pool::Postgres(p) => p.begin().await.map(TxInner::Postgres),
         }
         .map_err(|e| DbError::driver("início de transação", e))?;
-        Ok(Tx { inner })
+        Ok(Tx { inner, savepoints: 0 })
+    }
+
+    /// Inicia uma transação com o nível de isolamento pedido (ADR 0452). No PostgreSQL, ela
+    /// começa com `BEGIN ISOLATION LEVEL …`. No SQLite, toda transação já é serializável, o nível
+    /// mais forte, e o pedido é atendido sem mudar nada.
+    ///
+    /// ```ignore
+    /// let mut tx = ctx.db().begin_with(Isolation::Serializable).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RORS-DB-003` se não for possível obter uma conexão.
+    pub async fn begin_with(&self, isolation: Isolation) -> Result<Tx, DbError> {
+        let inner = match &self.pool {
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => p.begin().await.map(TxInner::Sqlite),
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => p.begin_with(isolation.begin_postgres()).await.map(TxInner::Postgres),
+        }
+        .map_err(|e| DbError::driver("início de transação", e))?;
+        #[cfg(not(feature = "postgres"))]
+        let _ = isolation; // Só o PostgreSQL escolhe o nível; o SQLite já é serializável.
+        Ok(Tx { inner, savepoints: 0 })
+    }
+
+    /// Roda `work` numa transação: com `Ok`, confirma; com `Err`, desfaz e espera o rollback
+    /// terminar antes de devolver o erro (ADR 0451). Prefira a um `begin` com `?` no meio: a
+    /// transação descartada também é desfeita, mas o `sqlx` deixa o rollback para depois, e até
+    /// lá ela segura as travas do banco.
+    ///
+    /// ```ignore
+    /// let order = ctx.db().transaction(async |tx| {
+    ///     let order = Order::create(form, &mut *tx).await?;
+    ///     Stock::update(item_id, StockChange::take(1), &mut *tx).await?;
+    ///     Ok::<_, AppError>(order)
+    /// }).await?;
+    /// ```
+    ///
+    /// O erro é o de `work`, que só precisa aceitar um [`DbError`] (`AppError` aceita). Se a tarefa
+    /// for cancelada no meio (o *future* descartado, como num timeout), a transação é desfeita ao
+    /// ser descartada, sem esperar.
+    ///
+    /// # Errors
+    ///
+    /// O erro de `work`, ou `RORS-DB-003` se não for possível abrir ou confirmar a transação.
+    pub async fn transaction<T, E>(&self, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        finish(self.begin().await?, work).await
+    }
+
+    /// O [`Db::transaction`] com o nível de isolamento pedido, como no [`Db::begin_with`]
+    /// (ADR 0452). Com `Isolation::Serializable` no PostgreSQL, o `commit` pode falhar com
+    /// `RORS-DB-003` (`could not serialize access`) quando outra transação mexeu nas mesmas
+    /// linhas: repita a operação.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Db::transaction`].
+    pub async fn transaction_with<T, E>(
+        &self,
+        isolation: Isolation,
+        work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        finish(self.begin_with(isolation).await?, work).await
+    }
+
+    /// O [`Db::transaction_with`] que repete `work` numa transação nova quando o banco a desfaz
+    /// por conflito com outra simultânea (`RORS-DB-047`, ADR 0455), até `attempts` vezes ao todo
+    /// (`0` vale como `1`).
+    ///
+    /// É o que o banco pede no nível `Serializable`: no PostgreSQL, `could not serialize access`
+    /// e *deadlock* só se resolvem repetindo a transação inteira. Entre as tentativas há uma
+    /// espera curta e aleatória, que cresce de 10 ms até 160 ms, para as transações em conflito
+    /// não colidirem de novo. Qualquer outro erro volta na hora, sem repetir.
+    ///
+    /// `work` roda de novo do começo: tudo o que ela faz fora do banco (enviar e-mail, chamar
+    /// outro serviço) também se repete. Deixe esses efeitos para depois do `Ok`, ou use a fila de
+    /// jobs, que grava na mesma transação.
+    ///
+    /// ```ignore
+    /// let order = db.transaction_with_retry(Isolation::Serializable, 3, async |tx| {
+    ///     let mut stock = Stock::find(item, &mut *tx).await?;
+    ///     stock.update(Reserve { quantity: stock.quantity - 1 }, &mut *tx).await?;
+    ///     Order::create(new_order, &mut *tx).await
+    /// }).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Db::transaction`]; `RORS-DB-047` se a última tentativa também conflitar.
+    pub async fn transaction_with_retry<T, E>(
+        &self,
+        isolation: Isolation,
+        attempts: u32,
+        mut work: impl AsyncFnMut(&mut Tx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<DbError> + rors_core::ErrorCode,
+    {
+        let attempts = attempts.max(1);
+        let mut attempt = 1;
+        loop {
+            match finish(self.begin_with(isolation).await?, &mut work).await {
+                Err(e) if attempt < attempts && e.error_code() == Some(crate::error::SERIALIZATION_FAILURE) => {
+                    tracing::debug!(attempt, attempts, "transação desfeita por conflito com outra; repetindo");
+                    tokio::time::sleep(retry_delay(attempt)).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Fecha o pool, esperando as conexões em uso serem devolvidas.
@@ -333,7 +450,13 @@ fn build_pool(dialect: Dialect, section: &DatabaseSection, root: &Path, masked: 
                     std::fs::create_dir_all(dir)
                         .map_err(|e| DbError::driver(format!("criação do diretório {}", dir.display()), e))?;
                 }
-                options = options.filename(file).create_if_missing(true);
+                // WAL por padrão (ADR 0473): no journal de reversão, uma conexão com o schema de
+                // antes de uma migration não consegue conferi-lo enquanto outra escreve e responde
+                // `no such table`.
+                options = options
+                    .filename(file)
+                    .create_if_missing(true)
+                    .pragma("journal_mode", section.sqlite_journal_mode.as_pragma());
             }
             Ok(Pool::Sqlite(pool_options(section).connect_lazy_with(options)))
         }
@@ -405,9 +528,66 @@ pub(crate) enum TxInner {
     Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
+/// Confirma `tx` se `work` devolve `Ok`; senão, desfaz e espera o rollback terminar (ADR 0451).
+async fn finish<T, E>(mut tx: Tx, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+where
+    E: From<DbError>,
+{
+    match work(&mut tx).await {
+        Ok(value) => {
+            tx.commit().await?;
+            Ok(value)
+        }
+        Err(e) => {
+            // Se o rollback falhar, a conexão está com problema e o `sqlx` a fecha; o erro de
+            // `work` é o que importa a quem chamou.
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(error = %rollback, "rollback da transação falhou; a conexão é descartada");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// A espera antes da tentativa `attempt + 1` do [`Db::transaction_with_retry`]: aleatória entre
+/// zero e um teto que dobra a cada tentativa, de 10 ms até 160 ms (*full jitter*). A aleatoriedade
+/// só espalha as tentativas; não protege nada, então vem do `RandomState` da biblioteca padrão.
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let ceiling = 10u64 << attempt.saturating_sub(1).min(4);
+    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    std::time::Duration::from_millis(random % (ceiling + 1))
+}
+
+/// Nível de isolamento de uma transação ([`Db::begin_with`], ADR 0452).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Isolation {
+    /// Cada comando vê o que já estava confirmado quando ele começou (o padrão do PostgreSQL).
+    ReadCommitted,
+    /// Todos os comandos veem o que estava confirmado quando a transação começou.
+    RepeatableRead,
+    /// Como se as transações rodassem uma depois da outra; o `commit` pode falhar com
+    /// `could not serialize access`, e a operação precisa ser repetida.
+    Serializable,
+}
+
+impl Isolation {
+    #[cfg(feature = "postgres")]
+    fn begin_postgres(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            Self::Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+}
+
 /// Transação em andamento. Descartada sem [`Tx::commit`], é desfeita (rollback).
 pub struct Tx {
     pub(crate) inner: TxInner,
+    /// Quantos savepoints de [`Tx::savepoint`] estão abertos: dá nome ao próximo.
+    pub(crate) savepoints: u32,
 }
 
 impl fmt::Debug for Tx {
@@ -436,6 +616,63 @@ impl Tx {
             TxInner::Postgres(tx) => tx.commit().await,
         }
         .map_err(|e| DbError::driver("commit", e))
+    }
+
+    /// Roda `work` num savepoint desta transação (ADR 0452): com `Ok`, mantém o que ele gravou;
+    /// com `Err`, desfaz só isso (`ROLLBACK TO SAVEPOINT`) e devolve o erro, com a transação
+    /// ainda utilizável. No PostgreSQL, é o jeito de seguir depois de um comando que falhou,
+    /// como uma inclusão recusada pela unicidade. Savepoints podem ser aninhados.
+    ///
+    /// ```ignore
+    /// db.transaction(async |tx| {
+    ///     let order = Order::create(form, &mut *tx).await?;
+    ///     // Um cupom repetido não derruba o pedido.
+    ///     let applied = tx.savepoint(async |tx| Coupon::create(coupon, &mut *tx).await).await.is_ok();
+    ///     Ok::<_, AppError>((order, applied))
+    /// }).await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// O erro de `work`, ou `RORS-DB-003` se o banco recusar o `SAVEPOINT` ou o `RELEASE`.
+    pub async fn savepoint<T, E>(&mut self, work: impl AsyncFnOnce(&mut Tx) -> Result<T, E>) -> Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        // O nome é gerado aqui, nunca vem de fora: `rors_sp_<profundidade>`.
+        let name = format!("rors_sp_{}", self.savepoints.saturating_add(1));
+        self.command(&format!("SAVEPOINT {name}")).await?;
+        self.savepoints = self.savepoints.saturating_add(1);
+        let result = work(self).await;
+        self.savepoints = self.savepoints.saturating_sub(1);
+        match result {
+            Ok(value) => {
+                self.command(&format!("RELEASE SAVEPOINT {name}")).await?;
+                Ok(value)
+            }
+            Err(e) => {
+                // O `ROLLBACK TO` desfaz e mantém o savepoint; o `RELEASE` o tira da pilha. Se
+                // falharem, a transação inteira está perdida, e o `commit` dela vai dizer.
+                for command in [format!("ROLLBACK TO SAVEPOINT {name}"), format!("RELEASE SAVEPOINT {name}")] {
+                    if let Err(failure) = self.command(&command).await {
+                        tracing::warn!(error = %failure, "desfazer o savepoint falhou");
+                        break;
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Um comando sem parâmetros nesta transação.
+    async fn command(&mut self, sql: &str) -> Result<(), DbError> {
+        use crate::record::Executor as _;
+        (&mut *self)
+            .conn()
+            .execute(sql.to_owned(), Vec::new())
+            .await
+            .map(drop)
+            .map_err(|e| DbError::driver("savepoint", e))
     }
 
     /// Desfaz a transação explicitamente (o mesmo que descartá-la, mas aguardando o banco).
@@ -488,6 +725,16 @@ impl Tx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A espera entre tentativas fica entre zero e o teto, que dobra de 10 ms até 160 ms (ADR 0455).
+    #[test]
+    fn the_retry_delay_stays_under_a_ceiling_that_doubles_up_to_160ms() {
+        for (attempt, ceiling) in [(1, 10), (2, 20), (3, 40), (4, 80), (5, 160), (6, 160), (u32::MAX, 160)] {
+            let delays: Vec<u128> = (0..200).map(|_| retry_delay(attempt).as_millis()).collect();
+            assert!(delays.iter().all(|&d| d <= ceiling), "tentativa {attempt}: {delays:?}");
+            assert!(delays.iter().any(|&d| d != delays[0]), "aleatória: {delays:?}");
+        }
+    }
 
     #[test]
     fn dialect_comes_from_the_url_scheme() {

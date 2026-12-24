@@ -306,10 +306,10 @@ impl JobsAdmin for Admin {
                     permit = Arc::clone(&slots).acquire_owned() => permit,
                 };
                 let Ok(permit) = permit else { break };
-                let claimed = tokio::select! {
-                    () = &mut shutdown => break,
-                    claimed = self.claim_next(&worker, order) => claimed,
-                };
+                // A reserva não é cancelada pelo desligamento: gravada no banco, ela precisa chegar
+                // ao `running`, senão o job fica preso como em execução até `jobs.lock_timeout`.
+                // É uma consulta curta; o desligamento é visto na volta do laço.
+                let claimed = self.claim_next(&worker, order).await;
                 match claimed {
                     Ok(Some(job)) => {
                         let (db, defs, ctx, worker) =
@@ -340,19 +340,22 @@ impl JobsAdmin for Admin {
             tracing::info!(worker = %worker, running = running.len(), "worker de jobs parando; esperando os jobs em execução");
             let drained = tokio::time::timeout(drain, async { while running.join_next().await.is_some() {} }).await;
             if drained.is_err() {
-                // Cancela as execuções (e, com elas, os jobs) e devolve os jobs à fila agora,
-                // sem esperar `jobs.lock_timeout`.
+                // Cancela as execuções (e, com elas, os jobs).
                 running.abort_all();
                 while running.join_next().await.is_some() {}
-                match store::release(&self.db, &worker).await {
-                    Ok(released) => tracing::warn!(
-                        worker = %worker,
-                        released,
-                        "`jobs.shutdown_timeout` estourado: jobs interrompidos e devolvidos à fila"
-                    ),
-                    Err(e) => {
-                        tracing::error!(worker = %worker, error = %e, "não foi possível devolver à fila os jobs interrompidos; eles voltam depois de `jobs.lock_timeout`")
-                    }
+            }
+            // Devolve à fila agora, sem esperar `jobs.lock_timeout`, todo job que ainda esteja
+            // reservado por este worker: os interrompidos e qualquer reserva que não chegou a
+            // executar. Os concluídos já saíram da tabela.
+            match store::release(&self.db, &worker).await {
+                Ok(0) => {}
+                Ok(released) => tracing::warn!(
+                    worker = %worker,
+                    released,
+                    "worker parado: jobs interrompidos ou não iniciados devolvidos à fila"
+                ),
+                Err(e) => {
+                    tracing::error!(worker = %worker, error = %e, "não foi possível devolver à fila os jobs interrompidos; eles voltam depois de `jobs.lock_timeout`")
                 }
             }
             Ok(())

@@ -6,6 +6,9 @@
 //! - `csrf_skip`: cada `[[security.csrf.skip]]` (path isento de CSRF);
 //! - `skip_authz`: cada `#[action(.., skip_authz = "motivo")]` em `src/` e no `src/` das crates
 //!   de `[workspace] members` (ADR 0258).
+//! - `allow_private_networks`: cada `[outgoing_webhooks.<nome>]` com
+//!   `allow_private_networks = true` no `rors.toml` e em `config/*.toml`, fora de
+//!   `config/development.toml` e `config/test.toml` (ADR 0430).
 //!
 //! `[[security.csrf.skip]]` sem motivo é erro (`RORS-SEC-004`), como no boot. Um `skip_authz`
 //! sem motivo nem compila (o `#[action]` o recusa), e um `allow_insecure` vazio não desliga nada.
@@ -29,7 +32,7 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Uma exceção de segurança declarada no projeto.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct Exception {
-    /// `allow_insecure`, `csrf_skip` ou `skip_authz`.
+    /// `allow_insecure`, `csrf_skip`, `skip_authz` ou `allow_private_networks`.
     pub(crate) kind: &'static str,
     /// Relativo à raiz do projeto.
     pub(crate) file: String,
@@ -82,6 +85,7 @@ pub(crate) fn check(root: &Path) -> Report {
             continue;
         };
         config_exceptions(&rel, &table, &mut exceptions, &mut errors);
+        webhook_exceptions(&rel, &table, &mut exceptions);
     }
     for env in strict_envs(root) {
         // Configuração inválida: a etapa `config` do `rors verify` aponta o erro.
@@ -147,6 +151,28 @@ fn config_files(root: &Path) -> Vec<String> {
     let mut files = vec!["rors.toml".to_owned()];
     files.extend(configs);
     files
+}
+
+/// Destinos de webhook enviado abertos a loopback e redes privadas (ADR 0430). Os arquivos dos
+/// ambientes locais ficam de fora: neles a opção serve ao receptor local dos testes.
+fn webhook_exceptions(rel: &str, table: &toml::Table, out: &mut Vec<Exception>) {
+    if matches!(rel, "config/development.toml" | "config/test.toml") {
+        return;
+    }
+    let Some(destinations) = table.get("outgoing_webhooks").and_then(toml::Value::as_table) else { return };
+    for (name, dest) in destinations {
+        if dest.get("allow_private_networks").and_then(toml::Value::as_bool) == Some(true) {
+            out.push(Exception {
+                kind: "allow_private_networks",
+                file: rel.to_owned(),
+                line: None,
+                subject: format!("outgoing_webhooks.{name}"),
+                reason: "o destino aceita loopback e redes privadas (link-local e os metadados de nuvem continuam \
+                         recusados); confirme que é um serviço interno conhecido"
+                    .to_owned(),
+            });
+        }
+    }
 }
 
 fn config_exceptions(rel: &str, table: &toml::Table, out: &mut Vec<Exception>, errors: &mut Vec<String>) {
@@ -309,6 +335,22 @@ mod tests {
                 "skip_authz src/features/accounts/actions.rs:4 POST /conta/login (login)",
             ]
         );
+    }
+
+    #[test]
+    fn a_webhook_destination_open_to_private_networks_is_listed_outside_local_env_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "rors.toml", "[outgoing_webhooks.parceiro]\ntimeout = \"5s\"\n");
+        write(root, "config/production.toml", "[outgoing_webhooks.interno]\nallow_private_networks = true\n");
+        write(root, "config/test.toml", "[outgoing_webhooks.local]\nallow_private_networks = true\n");
+        write(root, "config/staging.toml", "[outgoing_webhooks.fechado]\nallow_private_networks = false\n");
+        let report = check(root);
+        assert_eq!(report.status, "ok", "um aviso, não um erro: {:?}", report.errors);
+        let found: Vec<(&str, &str, &str)> =
+            report.exceptions.iter().map(|e| (e.kind, e.file.as_str(), e.subject.as_str())).collect();
+        assert_eq!(found, [("allow_private_networks", "config/production.toml", "outgoing_webhooks.interno")]);
+        assert!(report.exceptions[0].reason.contains("redes privadas"), "{:?}", report.exceptions);
     }
 
     #[test]

@@ -12,14 +12,17 @@ mod email_confirmation;
 mod factory;
 mod fields;
 mod job;
+mod layout;
 mod magic_link;
 mod mailer;
 mod owned;
 mod page;
 mod port;
 mod rbac;
+mod rename;
 mod render;
 mod scaffold;
+mod tenant;
 #[cfg(test)]
 mod tests;
 
@@ -41,15 +44,16 @@ pub use email_confirmation::email_confirmation;
 pub use fields::{
     Field, Kind, check_record_name, is_keyword, next_stamp, parse_columns, parse_fields, parse_stamp, table_name,
 };
-pub use job::{JobOpts, JobPlan, job};
+pub use job::{JobOpts, JobPlan, job, job_queue};
+pub use layout::{LayoutPlan, layout};
 pub use magic_link::magic_link;
 pub use mailer::{MailerPlan, mailer};
 pub use page::{PageOpts, WARNING as PAGE_WARNING, page};
 pub use port::{PortOpts, PortPlan, port};
 pub use rbac::rbac;
-pub use scaffold::{
-    OWNER_WARNING as SCAFFOLD_OWNER_WARNING, Owner, WARNING as SCAFFOLD_WARNING, scaffold, scaffold_with,
-};
+pub use rename::{RenameOpts, RenamePhase, rename_column};
+pub use scaffold::{Owner, scaffold, scaffold_with, warnings as scaffold_warnings};
+pub use tenant::tenant;
 
 use crate::generate::Change;
 
@@ -364,10 +368,12 @@ fn migration_body(name: &str, args: &[String]) -> Result<(String, String)> {
     if let Some(table) = after_prefix(name, "Create") {
         let table = table.to_snake_case();
         let fields = parse_fields(args)?;
+        fields::refuse_accept(&fields, "migration")?;
         return Ok((render::create_table(&table, &fields), format!("Tabela `{table}`.")));
     }
     if let Some((columns, table)) = split_camel(name, "Add", "To") {
         let fields = parse_fields(args)?;
+        fields::refuse_accept(&fields, "migration")?;
         if fields.is_empty() {
             bail!("informe as colunas: `rors g migration {name} {}:string:null`", columns.to_snake_case());
         }
@@ -431,6 +437,8 @@ pub struct DataOpts<'a> {
     pub fields: &'a [String],
     pub slice: Option<&'a str>,
     pub crate_name: &'a str,
+    /// `--tenant` (ADR 0405): o Record é de uma organização do `rors generate tenant`.
+    pub tenant: bool,
 }
 
 /// Nomes derivados do Record (ADR 0007, item 5).
@@ -499,8 +507,39 @@ fn plan_test(plan: &mut Plan, root: &Path, names: &Names, content: String) -> Re
 /// `generate model`: migration, Record, changeset e teste de persistência.
 pub fn model(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     let (mut plan, names, fields) = plan_record(root, opts, now, "model")?;
-    plan_test(&mut plan, root, &names, render::model_test(&names, &fields, opts.crate_name))?;
+    let test = if opts.tenant {
+        render::model_test_in_tenant(&names, &fields, opts.crate_name)
+    } else {
+        render::model_test(&names, &fields, opts.crate_name)
+    };
+    plan_test(&mut plan, root, &names, test)?;
     Ok(plan)
+}
+
+/// A fatia das organizações do `rors generate tenant`, exigida pelo `--tenant` (ADR 0405).
+use render::TENANT_SLICE;
+
+/// Confere o `--tenant`: só no `model`, depois do `rors generate tenant` e sem um campo com o
+/// nome da coluna do tenant.
+fn check_tenant(root: &Path, fields: &[Field], command: &str) -> Result<()> {
+    if !matches!(command, "model" | "resource") {
+        bail!(
+            "`--tenant` vale em `rors generate model` e `resource` por enquanto: as páginas do `{command}` \
+             ainda não pedem o subdomínio. Gere com `rors g resource .. --tenant` e escreva as páginas"
+        );
+    }
+    let module = fs::read_to_string(root.join(format!("src/features/{TENANT_SLICE}/mod.rs"))).unwrap_or_default();
+    if !module.contains("OrganizationTenant") {
+        bail!("`--tenant` grava o Record numa organização: rode `rors generate tenant` antes");
+    }
+    if let Some(field) = fields.iter().find(|f| f.column() == render::TENANT_COLUMN) {
+        bail!(
+            "o campo `{}` vira a coluna `{}`, que o `--tenant` já cria; tire-o da lista",
+            field.name,
+            render::TENANT_COLUMN
+        );
+    }
+    Ok(())
 }
 
 /// `generate resource`: o mesmo do `model`, mais as cinco actions JSON e o teste HTTP.
@@ -523,9 +562,16 @@ pub fn resource(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
             bail!("o struct `{}` já existe em {actions_rel}", render::page_struct(&names));
         }
     }
-    let mut content = merge(current.as_deref(), &render::action_imports(&names), &render::actions(&names));
+    let mut body = render::actions(&names, opts.tenant);
+    // A função que exige a organização entra uma vez por arquivo (ADR 0411).
+    let guard = format!("fn {}(", render::ORGANIZATION_GUARD);
+    if opts.tenant && !current.as_deref().is_some_and(|c| c.contains(&guard)) {
+        body = format!("{}\n{body}", render::ORGANIZATION_GUARD_FN);
+    }
+    let mut content = merge(current.as_deref(), &render::action_imports(&names, opts.tenant), &body);
     if current.is_none() {
-        content = format!("{}\n{content}", render::PUBLIC_ROUTES_NOTE);
+        let note = if opts.tenant { render::TENANT_ROUTES_NOTE } else { render::PUBLIC_ROUTES_NOTE };
+        content = format!("{note}\n{content}");
     }
     plan.put(root, &actions_rel, content);
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
@@ -533,7 +579,12 @@ pub fn resource(root: &Path, opts: &DataOpts<'_>, now: u64) -> Result<Plan> {
     if !module.lines().any(|l| matches!(l.trim(), "mod actions;" | "pub mod actions;")) {
         plan.put(root, &mod_rel, append_line(&module, "mod actions;", "mod "));
     }
-    plan_test(&mut plan, root, &names, render::resource_test(&names, &fields, opts.crate_name))?;
+    let test = if opts.tenant {
+        render::resource_test_in_tenant(&names, &fields, opts.crate_name)
+    } else {
+        render::resource_test(&names, &fields, opts.crate_name)
+    };
+    plan_test(&mut plan, root, &names, test)?;
     Ok(plan)
 }
 
@@ -547,11 +598,18 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     let names = Names::new(opts.record, opts.slice)?;
     let mut fields = parse_fields(opts.fields)?;
     fields::name_enums(&mut fields, &names.record);
+    fields::name_attachments(&mut fields, &names.table);
+    if command != "scaffold" {
+        fields::refuse_accept(&fields, command)?;
+    }
     if fields.is_empty() {
         bail!("informe ao menos um campo: `rors g {command} {} name:string`", names.record);
     }
     if let Some(slice) = find_record(root, &names.record)? {
         bail!("o Record `{}` já existe em src/features/{slice}/records.rs", names.record);
+    }
+    if opts.tenant {
+        check_tenant(root, &fields, command)?;
     }
     // Alvos das referências: precisam existir (ADR 0007, item 4).
     let mut imports = Vec::new();
@@ -577,7 +635,14 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     }
 
     let mut plan = Plan::default();
-    let body = render::create_table(&names.table, &fields);
+    let body = if opts.tenant {
+        render::create_table_in_tenant(&names.table, &fields)
+    } else {
+        render::create_table(&names.table, &fields)
+    };
+    if opts.tenant {
+        imports.push(format!("use crate::features::{TENANT_SLICE}::{{Organization, OrganizationId}};"));
+    }
     let doc = format!("Tabela `{}` do Record `{}` (gerada por `rors generate {command}`).", names.table, names.record);
     plan_migration(&mut plan, root, &format!("create_{}", names.table), &body, &doc, now)?;
 
@@ -585,7 +650,11 @@ fn plan_record(root: &Path, opts: &DataOpts<'_>, now: u64, command: &str) -> Res
     let current = plan.current(root, &records_rel)?;
     let mut needed = render::record_imports(&fields);
     needed.extend(imports);
-    plan.put(root, &records_rel, merge(current.as_deref(), &needed, &render::record(&names, &fields, command)));
+    plan.put(
+        root,
+        &records_rel,
+        merge(current.as_deref(), &needed, &render::record(&names, &fields, command, opts.tenant)),
+    );
 
     let mod_rel = format!("src/features/{}/mod.rs", names.slice);
     let existing_module = plan.current(root, &mod_rel)?;

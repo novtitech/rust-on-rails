@@ -24,8 +24,22 @@ use crate::duration::HumanDuration;
 
 /// Seções interpretadas pelo framework nesta versão.
 pub const FRAMEWORK_SECTIONS: &[&str] = &[
-    "app", "server", "web", "log", "database", "security", "frontend", "jobs", "mailer", "i18n", "metrics", "panel",
+    "app",
+    "server",
+    "web",
+    "log",
+    "database",
+    "security",
+    "frontend",
+    "jobs",
+    "mailer",
+    "i18n",
+    "metrics",
+    "panel",
     "webhooks",
+    "outgoing_webhooks",
+    "storage",
+    "cache",
 ];
 
 /// Seção livre para a configuração da aplicação, lida com [`Config::settings`].
@@ -66,7 +80,202 @@ pub struct FrameworkConfig {
     pub panel: PanelSection,
     /// Fontes de webhooks recebidos (`[webhooks.<nome>]`, ADR 0361), pelo nome.
     pub webhooks: BTreeMap<String, WebhookSection>,
+    /// Destinos de webhooks enviados (`[outgoing_webhooks.<nome>]`, ADR 0426), pelo nome.
+    pub outgoing_webhooks: BTreeMap<String, OutgoingWebhookSection>,
+    /// Arquivos guardados pela aplicação (`[storage]`, ADR 0431).
+    pub storage: StorageSection,
+    /// Cache de valores da aplicação (`[cache]`, ADR 0462).
+    pub cache: CacheSection,
 }
+
+/// O cache da aplicação, `[cache]` (ADR 0462), conferido pelo `.cache()` no boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CacheSection {
+    /// `memory` (padrão), na memória do processo; `database`, na tabela `rors_cache` (ADR 0463);
+    /// ou `null`, que não guarda nada.
+    pub store: String,
+    /// Mais valores guardados ao mesmo tempo (padrão 10 000); no `database`, conferido na purga.
+    pub max_entries: usize,
+    /// Maior valor aceito, em bytes, depois de convertido em JSON (padrão 1 MiB).
+    pub max_value_bytes: usize,
+    /// Junta as chamadas simultâneas do `fetch` para a mesma chave (padrão `true`, ADR 0464).
+    pub single_flight: bool,
+    /// Separa as chaves por tenant (padrão `true`, ADR 0477): dentro de `with_tenant`, a chave
+    /// guardada ganha o prefixo `tenant:<id>:`, e o prefixo fica reservado.
+    pub scope_by_tenant: bool,
+    /// Prazo de cada operação do `database` (padrão `1s`, de `1ms` a `1m`, ADR 0479).
+    pub timeout: HumanDuration,
+}
+
+impl Default for CacheSection {
+    fn default() -> Self {
+        Self {
+            store: "memory".into(),
+            max_entries: 10_000,
+            max_value_bytes: 1024 * 1024,
+            single_flight: true,
+            scope_by_tenant: true,
+            timeout: HumanDuration::from_secs(1),
+        }
+    }
+}
+
+/// Onde a aplicação guarda arquivos, `[storage]` (ADR 0431), conferida pelo `.storage()` no boot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StorageSection {
+    /// `disk` (padrão) ou `memory` (só em `development` e `test`).
+    pub service: String,
+    /// Pasta dos arquivos do `disk`, relativa à raiz do projeto ou absoluta (padrão `storage`).
+    pub root: String,
+    /// Maior arquivo aceito, em bytes (padrão 25 MiB).
+    pub max_object_bytes: u64,
+    /// O serviço `s3`, `[storage.s3]` (ADR 0443).
+    pub s3: S3Section,
+}
+
+impl Default for StorageSection {
+    fn default() -> Self {
+        Self {
+            service: "disk".into(),
+            root: "storage".into(),
+            max_object_bytes: 25 * 1024 * 1024,
+            s3: S3Section::default(),
+        }
+    }
+}
+
+/// O serviço `s3` do `.storage()`, `[storage.s3]` (ADR 0443): o AWS S3 ou um compatível
+/// (Cloudflare R2, MinIO, Tigris).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct S3Section {
+    /// O bucket dos arquivos (obrigatório com `storage.service = "s3"`).
+    pub bucket: String,
+    /// A região da assinatura (padrão `us-east-1`).
+    pub region: String,
+    /// O endereço do serviço; vazio usa `https://s3.<region>.amazonaws.com`.
+    pub endpoint: String,
+    /// O bucket no caminho (`<endpoint>/<bucket>/<chave>`), não no host (padrão `false`).
+    pub path_style: bool,
+    /// Aceita um `endpoint` `http://` fora de `development` e `test`, só para um host da rede
+    /// interna (padrão `false`, ADR 0468): um nome sem ponto, `localhost` ou um IP privado, pela regra de
+    /// [`crate::net::is_internal_host`].
+    pub allow_insecure_http: bool,
+    /// O endereço das URLs assinadas, que o navegador usa (ADR 0472); vazio usa o `endpoint`.
+    /// Para um bucket na rede interna, um domínio `https://` que o proxy repassa a ele.
+    pub public_endpoint: String,
+    /// Arquivo PEM com as CAs em que o cliente confia no `endpoint` `https://` (ADR 0475),
+    /// relativo à raiz do projeto; vazio (padrão) usa as raízes públicas embutidas. Com ele, só
+    /// essas CAs valem.
+    pub ca_file: String,
+    /// O id da chave de acesso; sensível, defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`.
+    pub access_key_id: String,
+    /// O segredo da chave de acesso; sensível, defina por `RORS__STORAGE__S3__SECRET_ACCESS_KEY`.
+    pub secret_access_key: String,
+    /// Prazo de cada operação, da conexão ao fim do corpo (padrão `30s`).
+    pub timeout: HumanDuration,
+    /// Tamanho de cada parte do envio em partes, em bytes (padrão 8 MiB, ADR 0448): um arquivo
+    /// gravado em *streaming* maior que isto vai em partes, e só uma fica na memória.
+    pub part_size: u64,
+}
+
+impl Default for S3Section {
+    fn default() -> Self {
+        Self {
+            bucket: String::new(),
+            region: "us-east-1".into(),
+            endpoint: String::new(),
+            path_style: false,
+            allow_insecure_http: false,
+            public_endpoint: String::new(),
+            ca_file: String::new(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            timeout: HumanDuration::from_secs(30),
+            part_size: 8 * 1024 * 1024,
+        }
+    }
+}
+
+impl fmt::Debug for S3Section {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked = |v: &str| if v.is_empty() { "" } else { "****" };
+        f.debug_struct("S3Section")
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("endpoint", &self.endpoint)
+            .field("path_style", &self.path_style)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("public_endpoint", &self.public_endpoint)
+            .field("ca_file", &self.ca_file)
+            .field("access_key_id", &masked(&self.access_key_id))
+            .field("secret_access_key", &masked(&self.secret_access_key))
+            .field("timeout", &self.timeout)
+            .field("part_size", &self.part_size)
+            .finish()
+    }
+}
+
+/// Menor e maior tamanho de parte aceitos em `storage.s3.part_size`: o S3 exige ao menos
+/// 5 MiB por parte (menos a última), e o teto limita a memória de cada gravação.
+pub const S3_PART_SIZE_RANGE: std::ops::RangeInclusive<u64> = 5 * 1024 * 1024..=512 * 1024 * 1024;
+
+/// Menor e maior prazo aceitos em `storage.s3.timeout`.
+pub const S3_TIMEOUT_RANGE: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_secs(1)..=std::time::Duration::from_secs(600);
+
+/// Um destino de webhooks enviados, `[outgoing_webhooks.<nome>]` (ADR 0426): a URL que recebe,
+/// o segredo da assinatura, o cabeçalho, o prazo e se a URL pode apontar para uma rede privada.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OutgoingWebhookSection {
+    /// URL `https://` que recebe o `POST`; sensível, porque muitas URLs de webhook levam um
+    /// token no caminho.
+    pub url: String,
+    /// Segredo do HMAC-SHA256; sensível, defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`.
+    pub secret: String,
+    /// Cabeçalho com `t=<segundos>,v1=<hex>` (padrão `webhook-signature`).
+    pub header: String,
+    /// Prazo de cada tentativa, da conexão aos cabeçalhos da resposta (padrão `10s`).
+    pub timeout: HumanDuration,
+    /// Aceita uma URL que resolve para loopback, rede privada ou link-local (padrão `false`).
+    pub allow_private_networks: bool,
+}
+
+impl Default for OutgoingWebhookSection {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            secret: String::new(),
+            header: "webhook-signature".into(),
+            timeout: HumanDuration::from_secs(10),
+            allow_private_networks: false,
+        }
+    }
+}
+
+impl fmt::Debug for OutgoingWebhookSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked = |v: &str| if v.is_empty() { "" } else { "****" };
+        f.debug_struct("OutgoingWebhookSection")
+            .field("url", &masked(&self.url))
+            .field("secret", &masked(&self.secret))
+            .field("header", &self.header)
+            .field("timeout", &self.timeout)
+            .field("allow_private_networks", &self.allow_private_networks)
+            .finish()
+    }
+}
+
+/// Menor e maior prazo aceitos em `outgoing_webhooks.<nome>.timeout`.
+pub const OUTGOING_WEBHOOK_TIMEOUT_RANGE: std::ops::RangeInclusive<std::time::Duration> =
+    std::time::Duration::from_secs(1)..=std::time::Duration::from_secs(60);
 
 /// Uma fonte de webhooks recebidos, `[webhooks.<nome>]` (ADR 0361): o segredo compartilhado
 /// com quem envia, o cabeçalho da assinatura e a tolerância do horário.
@@ -230,6 +439,12 @@ pub struct SmtpSection {
     /// `starttls` (padrão), `tls` (TLS desde a conexão, porta 465) ou `none` (só em
     /// `development` e `test`).
     pub tls: String,
+    /// Aceita `tls = "none"` fora de `development` e `test`, só para um servidor da rede interna
+    /// e sem autenticação (padrão `false`, ADR 0469), como o Mailpit de um Docker Compose.
+    pub allow_insecure_plaintext: bool,
+    /// Arquivo PEM com as CAs em que o cliente confia no servidor (ADR 0476), relativo à raiz do
+    /// projeto; vazio (padrão) usa as raízes públicas embutidas. Com ele, só essas CAs valem.
+    pub ca_file: String,
     pub username: String,
     /// Senha do SMTP; sensível, defina por `RORS__MAILER__SMTP__PASSWORD`.
     pub password: String,
@@ -243,6 +458,8 @@ impl Default for SmtpSection {
             host: String::new(),
             port: 587,
             tls: "starttls".into(),
+            allow_insecure_plaintext: false,
+            ca_file: String::new(),
             username: String::new(),
             password: String::new(),
             timeout: HumanDuration::from_secs(10),
@@ -256,6 +473,8 @@ impl fmt::Debug for SmtpSection {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("tls", &self.tls)
+            .field("allow_insecure_plaintext", &self.allow_insecure_plaintext)
+            .field("ca_file", &self.ca_file)
             .field("username", &self.username)
             .field("password", &if self.password.is_empty() { "" } else { "****" })
             .field("timeout", &self.timeout)
@@ -439,6 +658,8 @@ pub struct SecuritySection {
     /// CORS (ADR 0143): outras origens que o navegador deixa ler as respostas. Sem `origins`,
     /// nenhum cabeçalho CORS é enviado.
     pub cors: CorsSection,
+    /// O que o `check authz` exige das actions (ADR 0416).
+    pub authz: AuthzSection,
     /// Motivo para desligar uma proteção em produção; vazio = não permitido (docs/17 §17.6).
     pub allow_insecure: AllowInsecureSection,
 }
@@ -684,8 +905,10 @@ pub struct RateLimitRule {
     pub path: String,
     /// Métodos cobertos; vazio = todos.
     pub methods: Vec<String>,
-    /// Partes da chave: `ip`, `path`, `token` (o Bearer, como hash), `header:<nome>` ou
-    /// `query:<nome>` (o parâmetro da query string, decodificado e só como hash).
+    /// Partes da chave: `ip`, `path`, `token` (o Bearer, como hash), `user` (o usuário da
+    /// sessão, como hash, ADR 0422), `tenant` (o id do tenant resolvido, ADR 0419),
+    /// `header:<nome>` ou `query:<nome>` (o parâmetro da query string, decodificado e só como
+    /// hash).
     pub key: Vec<String>,
     /// Taxa: `N/s`, `N/min`, `N/h` ou `N/d`.
     pub limit: String,
@@ -809,6 +1032,39 @@ impl Default for SessionSection {
             idle_timeout: HumanDuration::from_secs(12 * 3600),
             max_age: HumanDuration::from_secs(7 * 86_400),
             max_memory_sessions: 50_000,
+        }
+    }
+}
+
+/// `[security.authz]` (ADR 0416): o que o `rors check authz` exige das actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AuthzSection {
+    /// As leituras com `{id}` no caminho que não decidem acesso (sem `Load`, `authorize!` nem
+    /// `skip_authz`, ADR 0376).
+    pub reads_by_id: ReadsById,
+}
+
+/// O que o `check authz` faz com uma leitura por `{id}` que não decide acesso (ADR 0416).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum ReadsById {
+    /// Lista como aviso; o `check authz` passa.
+    #[default]
+    Warn,
+    /// Falha com `RORS-SEC-022`, como uma action de comando sem autorização.
+    Deny,
+}
+
+impl ReadsById {
+    /// O nome na configuração (`warn` ou `deny`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Deny => "deny",
         }
     }
 }
@@ -962,6 +1218,9 @@ pub struct WebSection {
     pub etag: bool,
     /// Gzip nas respostas de texto quando o `Accept-Encoding` aceita (ADR 0388).
     pub compression: bool,
+    /// Corpo da requisição com `Content-Encoding: gzip` descomprimido antes da action, até o
+    /// limite de corpo da rota (ADR 0408).
+    pub request_decompression: bool,
     /// Prefixos depreciados (`[[web.deprecations]]`), com `Deprecation`, `Sunset` e `Link`
     /// nas respostas (ADR 0164).
     pub deprecations: Vec<Deprecation>,
@@ -1077,6 +1336,7 @@ impl Default for WebSection {
             max_concurrent_requests: 1024,
             etag: true,
             compression: true,
+            request_decompression: false,
             deprecations: Vec::new(),
             idempotency: IdempotencySection::default(),
             webhook_deliveries: "memory".into(),
@@ -1164,6 +1424,33 @@ pub struct DatabaseSection {
     /// Quanto uma migration espera por um lock de tabela no PostgreSQL antes de desistir
     /// (`lock_timeout`, ADR 0339). `0s` desliga.
     pub migration_lock_timeout: HumanDuration,
+    /// Modo do journal dos bancos SQLite em arquivo (ADR 0473). `wal` (padrão): quem lê não
+    /// espera quem escreve. Não se aplica ao SQLite em memória nem ao PostgreSQL.
+    pub sqlite_journal_mode: SqliteJournalMode,
+}
+
+/// Modo do journal do SQLite em arquivo (`PRAGMA journal_mode`, ADR 0473).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum SqliteJournalMode {
+    /// *Write-ahead log*: leituras e uma escrita ao mesmo tempo, com os arquivos `-wal` e `-shm`
+    /// ao lado do banco. Exige o banco num disco local (não funciona em sistema de arquivos de rede).
+    #[default]
+    Wal,
+    /// O journal de reversão do SQLite: quem escreve tranca o arquivo e quem lê espera.
+    Delete,
+}
+
+impl SqliteJournalMode {
+    /// O valor do `PRAGMA journal_mode`.
+    #[must_use]
+    pub fn as_pragma(self) -> &'static str {
+        match self {
+            Self::Wal => "WAL",
+            Self::Delete => "DELETE",
+        }
+    }
 }
 
 /// O que fazer com um provável N+1 numa requisição (ADR 0036).
@@ -1208,6 +1495,7 @@ impl Default for DatabaseSection {
             n_plus_one: NPlusOneMode::Auto,
             n_plus_one_threshold: 5,
             migration_lock_timeout: HumanDuration::from_secs(10),
+            sqlite_journal_mode: SqliteJournalMode::Wal,
         }
     }
 }
@@ -1237,6 +1525,7 @@ impl fmt::Debug for DatabaseSection {
             .field("n_plus_one", &self.n_plus_one)
             .field("n_plus_one_threshold", &self.n_plus_one_threshold)
             .field("migration_lock_timeout", &self.migration_lock_timeout)
+            .field("sqlite_journal_mode", &self.sqlite_journal_mode)
             .finish()
     }
 }
@@ -1550,6 +1839,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.6",
     },
     KeyDoc {
+        key: "web.request_decompression",
+        description: "Descomprime o corpo das requisições com `Content-Encoding: gzip` antes da sessão, da idempotência e da action, que recebem o corpo já sem compressão (padrão `false`). O corpo comprimido e o descomprimido respeitam o limite de corpo da rota (`body_limit` da action, ou 2 MiB): acima dele, `413` (`RORS-WEB-413`), sem descomprimir o resto. Outra codificação é `415` (`RORS-WEB-415`) e um gzip corrompido é `400` (`RORS-WEB-400`). Desligada, o corpo chega à action como veio, com o `Content-Encoding`.",
+        kind: "booleano",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "jobs.queues",
         description: "Filas que o worker (`worker`, ou o `serve` com `jobs.worker_in_server`) processa, em ordem de prioridade: a primeira com jobs prontos é atendida antes (padrão `[\"default\", \"mailers\"]`; `mailers` é a fila de `deliver_later`). Nomes com letras ASCII minúsculas, dígitos, `_` e `-`.",
         kind: "array de string",
@@ -1638,6 +1935,166 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "cache.store",
+        description: "Onde o `.cache()` guarda os valores (ADR 0462): `memory` (padrão), na memória do processo, que cada instância tem a sua e perde ao reiniciar; `database` (ADR 0463), na tabela `rors_cache` do banco da aplicação, compartilhada entre as instâncias (precisa de `.database()` antes de `.cache()` e da tabela criada por `rors::cache::create_cache_table` numa migration); ou `null`, que não guarda nada (todo `fetch` calcula de novo), para desligar o cache sem mudar o código. Outro valor impede o boot (`RORS-CACHE-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.max_entries",
+        description: "Mais valores guardados ao mesmo tempo (padrão `10000`, de 1 a 10 milhões). Cheio, o `memory` tira primeiro os vencidos e depois os que venceriam antes. No `database` (ADR 0463), o mesmo acontece na purga, a cada 256 gravações de cada processo, e entre uma purga e outra a tabela passa do limite por algumas linhas. Fora da faixa impede o boot (`RORS-CACHE-001`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.max_value_bytes",
+        description: "Maior valor aceito, em bytes, depois de convertido em JSON (padrão `1048576`, 1 MiB; de 1 byte a 64 MiB). Um valor maior não é guardado: `put` recusa com `RORS-CACHE-003`, e `fetch` devolve o valor calculado sem guardá-lo. Fora da faixa impede o boot (`RORS-CACHE-001`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.timeout",
+        description: "Prazo de cada operação do serviço `database` (ADR 0479), padrão `1s`, de `1ms` a `1m`: o cache não pode custar mais que o cálculo. Estourado, `get`, `put` e `delete` falham com `RORS-CACHE-006`, e o `fetch` calcula o valor, registra a falha no log (`warn`) e não grava. Fora da faixa, o boot falha (`RORS-CACHE-001`). O `memory` e o `null` não esperam por nada.",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.scope_by_tenant",
+        description: "Separa as chaves do cache por tenant (ADR 0477): dentro de um escopo de tenant (a camada `Tenant` da requisição, um job ou `with_tenant`), a chave guardada ganha o prefixo `tenant:<id>:`, e o mesmo `fetch(\"painel\")` guarda um valor por tenant. Sem escopo, ou em `across_tenants`, a chave é a da aplicação. O prefixo `tenant:` fica reservado e é recusado nas chaves (`RORS-CACHE-002`), e o limite de 250 bytes vale para a chave com o prefixo. `false` desliga: a chave é a mesma para todos os tenants, e o que os separa precisa estar na chave.",
+        kind: "bool",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "cache.single_flight",
+        description: "Junta as chamadas simultâneas do `fetch` para a mesma chave vazia, dentro do processo (ADR 0464; padrão `true`): a primeira calcula e guarda, e as outras esperam por ela e leem o valor guardado, em vez de repetir a consulta cara ao mesmo tempo. Se a primeira não guardou (erro, valor grande demais, cancelada), cada uma das outras calcula. Com `false`, toda chamada sem valor calcula. Não vale no `null`.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.service",
+        description: "Onde o `.storage()` guarda os arquivos (ADR 0431): `disk` (padrão), na pasta `storage.root`; `s3`, num bucket do AWS S3 ou compatível, configurado em `[storage.s3]` (ADR 0443); ou `memory`, que perde tudo ao reiniciar e só vale em `development` e `test`. Outro valor impede o boot (`RORS-STOR-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.root",
+        description: "Pasta dos arquivos do serviço `disk` (padrão `storage`), relativa à raiz do projeto ou absoluta, como um volume montado. Sem `..`; o boot cria a pasta e recusa uma que não consegue criar (`RORS-STOR-001`). Fica fora do controle de versão.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.max_object_bytes",
+        description: "Maior arquivo aceito por `put`, em bytes (padrão `26214400`, 25 MiB; de 1 a 5 GiB). Acima disso, `put` recusa com `RORS-STOR-003` antes de gravar, e `get` recusa um arquivo maior que o limite.",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.bucket",
+        description: "Bucket dos arquivos do serviço `s3` (ADR 0443). Obrigatório com `storage.service = \"s3\"`: de 3 a 63 caracteres entre letras minúsculas, dígitos, `.` e `-`, começando e terminando em letra ou dígito. Inválido ou vazio impede o boot (`RORS-STOR-001`).",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.region",
+        description: "Região do bucket, usada na assinatura SigV4 e no endereço padrão (padrão `us-east-1`). O R2 usa `auto`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.endpoint",
+        description: "Endereço do serviço compatível com S3 (`https://<conta>.r2.cloudflarestorage.com`, `https://fly.storage.tigris.dev`). Vazio usa `https://s3.<region>.amazonaws.com`. Precisa ser `https://`; `http://` só em `development` e `test`, como um MinIO local, ou com `storage.s3.allow_insecure_http` para um host da rede interna. Sem usuário, senha, consulta nem fragmento.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.path_style",
+        description: "Põe o bucket no caminho (`<endpoint>/<bucket>/<chave>`) em vez do host (`<bucket>.<host>`), padrão `false`. Ligue para o MinIO e para buckets com `.` no nome, cujo host não bate com o certificado.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.allow_insecure_http",
+        description: "Aceita um `storage.s3.endpoint` `http://` em `production`, padrão `false`. Só vale para um host da rede interna: um nome sem ponto que começa por letra (o serviço `seaweedfs` de um Docker Compose), `localhost` ou um IP privado ou de loopback. Os arquivos trafegam sem criptografia entre o app e o bucket; o boot avisa no log.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.ca_file",
+        description: "Arquivo PEM com as CAs em que o cliente do S3 confia no `endpoint` `https://` (ADR 0475), para um S3 com certificado de uma CA própria, como um SeaweedFS ou MinIO na rede interna; relativo à raiz do projeto. Vazio (padrão): as raízes públicas embutidas. Com ele, só as CAs do arquivo valem, e as públicas deixam de valer. Conferido no boot: o arquivo precisa ter ao menos um certificado, e a chave é recusada com um `endpoint` `http://`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.public_endpoint",
+        description: "Endereço do bucket nas URLs assinadas (`presigned_download`, `presigned_upload`), o que o navegador usa; vazio (padrão) usa `storage.s3.endpoint`. Para um bucket na rede interna (`allow_insecure_http`), um domínio `https://` que o proxy repassa ao bucket mantendo o `Host`, como `https://arquivos.loja.com`: a assinatura vale para esse host. Precisa ser `https://` fora de `development` e `test`; sem usuário, senha, caminho nem consulta.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.access_key_id",
+        description: "Id da chave de acesso ao bucket. Obrigatório com o serviço `s3`; defina por `RORS__STORAGE__S3__ACCESS_KEY_ID`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.secret_access_key",
+        description: "Segredo da chave de acesso, que assina as requisições (SigV4, ADR 0442). Obrigatório com o serviço `s3`; defina por `RORS__STORAGE__S3__SECRET_ACCESS_KEY`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.timeout",
+        description: "Prazo de cada operação no bucket, da conexão ao fim do corpo (padrão `30s`, de `1s` a `10m`). Estourado, a operação falha com `RORS-STOR-004`.",
+        kind: "duration",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "storage.s3.part_size",
+        description: "Tamanho de cada parte do envio em partes do serviço `s3`, em bytes (padrão `8388608`, 8 MiB; de 5 MiB a 512 MiB; ADR 0448). Uma gravação em *streaming* (`put_stream`, upload) maior que isto vai em partes, com só uma parte na memória de cada vez; menor, vai num `PUT` só. O prazo de cada parte é o maior entre `storage.s3.timeout` e o tempo de enviá-la a 1 MiB/s. Fora da faixa, o boot recusa (`RORS-STOR-001`).",
+        kind: "integer",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "mailer.delivery",
         description: "Como os e-mails saem: `auto` (padrão: arquivos `.eml` em `development`, cada um com uma cópia `.json` lida pelo painel `/_rors/mail`; memória em `test`; recusa nos demais ambientes), `file`, `memory` ou `smtp`. Fora de `development` e `test`, só `smtp` é aceito.",
         kind: "string",
@@ -1679,11 +2136,27 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "mailer.smtp.tls",
-        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit). O certificado é sempre verificado.",
+        description: "TLS do SMTP: `starttls` (padrão, obrigatório; a conexão falha se o servidor não oferecer), `tls` (TLS desde a conexão) ou `none` (texto puro, só em `development` e `test`, para um servidor local como o Mailpit, ou com `mailer.smtp.allow_insecure_plaintext`). O certificado é sempre verificado.",
         kind: "string",
         reloadable: false,
         sensitive: false,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "mailer.smtp.ca_file",
+        description: "Arquivo PEM com as CAs em que o mailer confia no servidor SMTP (ADR 0476), para um servidor com certificado de uma CA própria; relativo à raiz do projeto. Vazio (padrão): as raízes públicas embutidas. Com ele, só as CAs do arquivo valem, com `tls = \"starttls\"` ou `\"tls\"`. Conferido no boot: o arquivo precisa ter ao menos um certificado que sirva como CA, e a chave é recusada com `tls = \"none\"`.",
+        kind: "string (caminho)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "mailer.smtp.allow_insecure_plaintext",
+        description: "Aceita `mailer.smtp.tls = \"none\"` em `production`, padrão `false`. Só vale para um servidor da rede interna (um nome sem ponto como o `mailpit` de um Docker Compose, `localhost` ou um IP privado) e sem `mailer.smtp.username`, porque a senha iria aberta. Os e-mails trafegam sem criptografia até o servidor; o boot avisa no log.",
+        kind: "boolean",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "mailer.smtp.username",
@@ -1753,6 +2226,46 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         key: "webhooks.<nome>.remember",
         description: "Por quanto tempo o id de uma entrega da fonte é lembrado por `Webhook::first_delivery` (padrão `72h`, de `1m` a `30d`): uma nova tentativa de quem envia, com o mesmo id, dentro do prazo, devolve `false`. Use pelo menos o prazo de novas tentativas de quem envia.",
         kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.url",
+        description: "URL que recebe os webhooks enviados ao destino `<nome>` (ADR 0426), por `POST` com o corpo JSON. Obrigatória, `https://` (o `http://` só vale em `development` e `test`), sem usuário e senha. Sensível, porque muitas URLs de webhook levam um token: defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__URL`. A entrega recusa um host que resolve para loopback, rede privada, link-local ou outro endereço que não é público (`RORS-HOOK-002`), salvo com `allow_private_networks`.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.secret",
+        description: "Segredo combinado com quem recebe os webhooks do destino `<nome>` (ADR 0426), a chave do HMAC-SHA256 da assinatura. Obrigatório, com pelo menos 32 bytes; defina por `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`, nunca no `rors.toml` versionado.",
+        kind: "string",
+        reloadable: false,
+        sensitive: true,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.header",
+        description: "Cabeçalho com a assinatura `t=<segundos unix>,v1=<hex>`, o HMAC-SHA256 de `<t>.<corpo>` (padrão `webhook-signature`), o mesmo formato que `Webhook<S>` confere na entrada. Cada tentativa assina de novo, com o horário dela. Cabeçalhos que a entrega já manda ou que mudam o enquadramento (`host`, `content-length`, `content-type`, `transfer-encoding`, `connection`, `user-agent`, `webhook-id`, `webhook-event` e afins) são recusados.",
+        kind: "string",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.timeout",
+        description: "Prazo de cada tentativa de entrega, da resolução do host aos cabeçalhos da resposta (padrão `10s`, de `1s` a `1m`). Estourado, a tentativa falha (`RORS-HOOK-003`) e o job tenta de novo.",
+        kind: "duração",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
+        key: "outgoing_webhooks.<nome>.allow_private_networks",
+        description: "Aceita uma URL cujo host resolve para loopback, rede privada ou outro endereço que não é público (padrão `false`). Desligado, a entrega recusa o destino (`RORS-HOOK-002`), contra SSRF. Ligado, link-local e os metadados de nuvem (`169.254.169.254`) continuam recusados. Fora de `development` e `test`, o boot registra o destino no log de auditoria (`RORS-HOOK-005`). Ligue só para um destino interno conhecido, ou nos testes com um servidor local.",
+        kind: "boolean",
         reloadable: false,
         sensitive: false,
         since: "0.6",
@@ -1997,6 +2510,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         reloadable: false,
         sensitive: true,
         since: "0.5",
+    },
+    KeyDoc {
+        key: "database.sqlite_journal_mode",
+        description: "Modo do journal dos bancos SQLite em arquivo (ADR 0473), aplicado a cada conexão (`PRAGMA journal_mode`). `wal` (padrão): quem lê não espera quem escreve, e uma conexão aberta antes de uma migration enxerga as tabelas novas mesmo com outra conexão escrevendo; cria os arquivos `-wal` e `-shm` ao lado do banco e exige disco local (não funciona em sistema de arquivos de rede). `delete`: o journal de reversão, em que quem escreve tranca o arquivo. Um banco existente muda de modo na primeira conexão. Não se aplica ao SQLite em memória nem ao PostgreSQL.",
+        kind: "string (`wal`, `delete`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
     },
     KeyDoc {
         key: "database.sticky_reads",
@@ -2335,6 +2856,14 @@ pub const KEY_DOCS: &[KeyDoc] = &[
         since: "0.5",
     },
     KeyDoc {
+        key: "security.authz.reads_by_id",
+        description: "O que o `rors check authz` faz com as leituras (`GET`) com `{id}` no caminho que não decidem acesso: sem `Load<R, P>`, `authorize!(..)?;` nem `skip_authz`. `warn` (padrão) as lista como aviso; `deny` faz o `check authz` falhar com `RORS-SEC-022`, e o `rors verify` também, no CI.",
+        kind: "string (`warn`, `deny`)",
+        reloadable: false,
+        sensitive: false,
+        since: "0.6",
+    },
+    KeyDoc {
         key: "security.rate_limit.enabled",
         description: "Limita requisições por GCRA em memória local; acima do limite, `429 RORS-SEC-005` com `Retry-After`, `RateLimit-Policy` e `RateLimit`. Desligar fora de `development` e `test` exige `security.allow_insecure.rate_limit`.",
         kind: "boolean",
@@ -2376,7 +2905,7 @@ pub const KEY_DOCS: &[KeyDoc] = &[
     },
     KeyDoc {
         key: "security.rate_limit.rules",
-        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `token` (o Bearer, só como hash), `header:<nome>` (`authorization`, `proxy-authorization`, `cookie` e `x-api-key` só como hash), `query:<nome>` (os valores do parâmetro da query string, decodificados e só como hash); padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) `action` (nome de uma action, ex.: `account.login`: a regra vale só para o método e a rota dela, no lugar de `path` e `methods`, e uma action que não existe impede o boot) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:` (ou o parâmetro de uma `query:`), a parte vale `-`; esses valores vêm do cliente, então combine `header:` e `query:` com `ip`.",
+        description: "Regras `[[security.rate_limit.rules]]` com `name` (letras ASCII, dígitos, `_`, `.`, `-`), `path` (prefixo ASCII, padrão `/`), `methods` (vazio = todos; `GET` cobre também `HEAD`), `key` (`ip`, `path`, `token` (o Bearer, só como hash), `user` (o usuário da sessão, `Session::subject`, só como hash: a regra é conferida com a sessão carregada e só nas requisições com alguém logado), `tenant` (o id que o `ResolveTenant` do app resolveu: a regra é conferida depois da resolução e só nas requisições com tenant; sem `.tenant::<T>()` no app, o boot falha com `RORS-SEC-004`), `header:<nome>` (`authorization`, `proxy-authorization`, `cookie` e `x-api-key` só como hash), `query:<nome>` (os valores do parâmetro da query string, decodificados e só como hash); padrão `[\"ip\"]`), `limit` (`N/s`, `N/min`, `N/h`, `N/d`), `burst` (requisições seguidas aceitas com a cota cheia; padrão: o `N`) `action` (nome de uma action, ex.: `account.login`: a regra vale só para o método e a rota dela, no lugar de `path` e `methods`, e uma action que não existe impede o boot) e `penalty` (`none`, o padrão, ou `exponential`: o estouro bloqueia a chave por uma janela do `limit`, cada novo estouro dobra o bloqueio até 24 h, e um período sem estouros do tamanho do último bloqueio zera a contagem). Toda regra que casa se aplica, e uma recusa não consome cota das outras. Definir a lista substitui a padrão (`global`, `300/min` por IP); lista vazia equivale a desligar o limite. O health check (`web.health_path`) é isento. Sem o cabeçalho de uma chave `header:` (ou o parâmetro de uma `query:`), a parte vale `-`; esses valores vêm do cliente, então combine `header:` e `query:` com `ip`.",
         kind: "array de tabelas",
         reloadable: false,
         sensitive: false,
@@ -2782,7 +3311,108 @@ fn validate_webhooks(sources: &BTreeMap<String, WebhookSection>) -> Result<(), C
     Ok(())
 }
 
+/// `[outgoing_webhooks.<nome>]` (ADR 0426): nome, URL, segredo, cabeçalho e prazo utilizáveis.
+/// Uma URL `http://` só vale em `development` e `test`.
+fn validate_outgoing_webhooks(
+    destinations: &BTreeMap<String, OutgoingWebhookSection>,
+    env: &str,
+) -> Result<(), ConfigError> {
+    for (name, dest) in destinations {
+        let invalid = |msg: String| ConfigError::Invalid(format!("`outgoing_webhooks.{name}`: {msg}"));
+        let valid_name = !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !valid_name {
+            return Err(invalid("o nome do destino usa só letras minúsculas, dígitos e `_` (até 64)".into()));
+        }
+        let upper = name.to_ascii_uppercase();
+        if let Err(problem) = outgoing_url_problem(&dest.url, env) {
+            return Err(invalid(format!("`url` {problem}; defina-a por `RORS__OUTGOING_WEBHOOKS__{upper}__URL`")));
+        }
+        if dest.secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(invalid(format!(
+                "`secret` precisa de pelo menos {MIN_WEBHOOK_SECRET_BYTES} bytes; defina-o por \
+                 `RORS__OUTGOING_WEBHOOKS__{upper}__SECRET` com o segredo combinado com quem recebe"
+            )));
+        }
+        match header_token(&dest.header) {
+            None => {
+                return Err(invalid(format!("`header = \"{}\"` não é um nome de cabeçalho HTTP válido", dest.header)));
+            }
+            Some(name) if RESERVED_OUTGOING_HEADERS.contains(&name.as_str()) => {
+                return Err(invalid(format!(
+                    "`header = \"{}\"` é um cabeçalho que a entrega já manda ou que muda o enquadramento \
+                     da requisição; use outro nome, como `webhook-signature`",
+                    dest.header
+                )));
+            }
+            Some(_) => {}
+        }
+        if !OUTGOING_WEBHOOK_TIMEOUT_RANGE.contains(&dest.timeout.as_duration()) {
+            return Err(invalid(format!("`timeout = \"{}\"` precisa ficar entre 1s e 1m", dest.timeout)));
+        }
+    }
+    Ok(())
+}
+
+/// O que impede a URL de um destino de webhooks enviados (ADR 0426): vazia, sem `https://`
+/// (o `http://` vale em `development` e `test`), com usuário e senha, sem host, longa ou com
+/// espaços. A forma completa é conferida de novo na entrega.
+fn outgoing_url_problem(url: &str, env: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err("é obrigatória".into());
+    }
+    if url.len() > 2048 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("precisa ter até 2048 caracteres ASCII, sem espaços".into());
+    }
+    let rest = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => rest,
+        (None, Some(rest)) if matches!(env, "development" | "test") => rest,
+        (None, Some(_)) => {
+            return Err(format!("usa `http://`, que só vale em development e test (ambiente `{env}`); use `https://`"));
+        }
+        (None, None) => return Err("precisa começar com `https://`".into()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err("não pode levar usuário nem senha (`usuario:senha@`); autentique pela assinatura".into());
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err("não tem host".into());
+    }
+    Ok(())
+}
+
 /// O nome do cabeçalho em minúsculas, se for um `token` do HTTP (RFC 9110 §5.6.2).
+/// Cabeçalhos que a entrega de webhooks já manda ou que mudam o enquadramento da requisição:
+/// não servem para a assinatura (ADR 0426).
+const RESERVED_OUTGOING_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "keep-alive",
+    "proxy-connection",
+    "user-agent",
+    "webhook-id",
+    "webhook-event",
+];
+
+/// `esquema://host[:porta]` de uma URL, sem caminho, query nem usuário: o que dá para mostrar
+/// de uma URL de webhook, que costuma levar token.
+fn url_origin(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return if url.is_empty() { String::new() } else { "****".into() };
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}/****")
+}
+
 fn header_token(name: &str) -> Option<String> {
     let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     (!name.is_empty() && name.len() <= 64 && name.bytes().all(token)).then(|| name.to_ascii_lowercase())
@@ -2892,6 +3522,7 @@ fn validate_framework(framework: &FrameworkConfig, env: &str) -> Result<(), Conf
     validate_deprecations(&framework.web.deprecations)?;
     validate_idempotency(&framework.web.idempotency)?;
     validate_webhooks(&framework.webhooks)?;
+    validate_outgoing_webhooks(&framework.outgoing_webhooks, env)?;
     if !matches!(framework.web.webhook_deliveries.as_str(), "memory" | "database") {
         return Err(ConfigError::Invalid(format!(
             "`web.webhook_deliveries = \"{}\"` não existe; use `memory` ou `database`",
@@ -3253,9 +3884,9 @@ fn validate_keys(merged: &Table, defaults: &Table, origins: &BTreeMap<String, Ve
         FRAMEWORK_SECTIONS.iter().chain(RESERVED_SECTIONS).copied().chain([SETTINGS_SECTION]).collect();
 
     for (key, value) in merged {
-        // `[webhooks.<nome>]` tem nomes livres: os campos de cada fonte são conferidos pelo
-        // `deny_unknown_fields` da `WebhookSection`.
-        if key == "webhooks" {
+        // `[webhooks.<nome>]` e `[outgoing_webhooks.<nome>]` têm nomes livres: os campos de
+        // cada um são conferidos pelo `deny_unknown_fields` da seção.
+        if key == "webhooks" || key == "outgoing_webhooks" {
             continue;
         }
         if FRAMEWORK_SECTIONS.contains(&key.as_str()) {
@@ -3368,11 +3999,16 @@ impl Config {
 
     /// Documentação de uma chave do framework.
     pub fn explain(key: &str) -> Option<&'static KeyDoc> {
-        // `webhooks.payments.secret` é documentada como `webhooks.<nome>.secret`.
+        // `webhooks.payments.secret` é documentada como `webhooks.<nome>.secret`, e o mesmo
+        // vale para `outgoing_webhooks.<nome>` (ADR 0426).
         let generic;
-        let key = match key.strip_prefix("webhooks.").and_then(|rest| rest.split_once('.')) {
-            Some((_, field)) => {
-                generic = format!("webhooks.<nome>.{field}");
+        let named = ["webhooks", "outgoing_webhooks"].into_iter().find_map(|section| {
+            let field = key.strip_prefix(section)?.strip_prefix('.')?.split_once('.')?.1;
+            Some((section, field))
+        });
+        let key = match named {
+            Some((section, field)) => {
+                generic = format!("{section}.<nome>.{field}");
                 generic.as_str()
             }
             None => key,
@@ -3395,6 +4031,11 @@ impl Config {
                 Value::Table(table.iter().map(|(k, v)| (k.clone(), Self::display_value(&join(key, k), v))).collect())
             }
             _ if !Self::is_sensitive(key) => value.clone(),
+            // A URL de um webhook enviado leva o token no caminho ou na query: só o esquema e o
+            // host aparecem (ADR 0426).
+            Value::String(s) if key.starts_with("outgoing_webhooks.") && key.ends_with(".url") => {
+                Value::String(url_origin(s))
+            }
             // URLs de conexão continuam úteis no diagnóstico; outros segredos somem por inteiro.
             Value::String(s) if key.ends_with("url") => Value::String(mask_url(s)),
             Value::String(s) if s.is_empty() => Value::String(String::new()),
@@ -3474,6 +4115,190 @@ mod tests {
         assert_eq!(loader(&dir).load().unwrap().framework().frontend.budget.measure, BudgetMeasure::Gzip);
         let dir = project(&[("rors.toml", "[frontend.budget]\nmeasure = \"brotli\"\n")]);
         assert!(loader(&dir).load().is_err(), "uma medida desconhecida é recusada");
+    }
+
+    #[test]
+    fn cache_has_safe_defaults_and_takes_overrides() {
+        let dir = project(&[]);
+        let cache = loader(&dir).load().unwrap().framework().cache.clone();
+        assert_eq!(cache, CacheSection::default());
+        assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("memory", 10_000, 1024 * 1024));
+
+        let dir = project(&[("rors.toml", "[cache]\nmax_entries = 50\n")]);
+        let vars = vec![
+            ("RORS__CACHE__STORE", "null"),
+            ("RORS__CACHE__MAX_VALUE_BYTES", "2048"),
+            ("RORS__CACHE__SINGLE_FLIGHT", "false"),
+            ("RORS__CACHE__SCOPE_BY_TENANT", "false"),
+            ("RORS__CACHE__TIMEOUT", "250ms"),
+        ];
+        let cache = loader(&dir).env_vars(vars).load().unwrap().framework().cache.clone();
+        assert_eq!((cache.store.as_str(), cache.max_entries, cache.max_value_bytes), ("null", 50, 2048));
+        assert!(!cache.single_flight, "desligável");
+        assert!(CacheSection::default().single_flight, "ligado por padrão");
+        assert!(!cache.scope_by_tenant, "desligável");
+        assert!(CacheSection::default().scope_by_tenant, "as chaves separadas por tenant por padrão");
+        assert_eq!(cache.timeout, HumanDuration::from_millis(250));
+        assert_eq!(CacheSection::default().timeout, HumanDuration::from_secs(1));
+        for key in [
+            "cache.store",
+            "cache.max_entries",
+            "cache.max_value_bytes",
+            "cache.single_flight",
+            "cache.scope_by_tenant",
+            "cache.timeout",
+        ] {
+            assert!(Config::explain(key).is_some(), "{key}");
+            assert!(!Config::is_sensitive(key), "{key}");
+        }
+        let dir = project(&[("rors.toml", "[cache]\nttl = \"1m\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("ttl"), "um campo desconhecido é recusado: {err}");
+    }
+
+    #[test]
+    fn storage_has_safe_defaults_and_takes_overrides() {
+        let dir = project(&[]);
+        let storage = loader(&dir).load().unwrap().framework().storage.clone();
+        assert_eq!(storage, StorageSection::default());
+        assert_eq!((storage.service.as_str(), storage.root.as_str()), ("disk", "storage"));
+        assert_eq!(storage.max_object_bytes, 25 * 1024 * 1024);
+
+        let dir = project(&[("rors.toml", "[storage]\nroot = \"/var/lib/loja/arquivos\"\n")]);
+        let vars = vec![("RORS__STORAGE__SERVICE", "memory"), ("RORS__STORAGE__MAX_OBJECT_BYTES", "1024")];
+        let storage = loader(&dir).env("test").env_vars(vars).load().unwrap().framework().storage.clone();
+        assert_eq!(storage.service, "memory");
+        assert_eq!(storage.root, "/var/lib/loja/arquivos");
+        assert_eq!(storage.max_object_bytes, 1024);
+        for key in ["storage.service", "storage.root", "storage.max_object_bytes"] {
+            assert!(Config::explain(key).is_some(), "{key}");
+            assert!(!Config::is_sensitive(key), "{key}");
+        }
+        let dir = project(&[("rors.toml", "[storage]\nbucket = \"x\"\n")]);
+        let err = loader(&dir).load().unwrap_err().to_string();
+        assert!(err.contains("bucket"), "um campo desconhecido é recusado: {err}");
+    }
+
+    #[test]
+    fn storage_s3_has_safe_defaults_takes_credentials_from_the_environment_and_masks_them() {
+        let dir = project(&[]);
+        let s3 = loader(&dir).load().unwrap().framework().storage.s3.clone();
+        assert_eq!(s3, S3Section::default());
+        assert_eq!((s3.bucket.as_str(), s3.region.as_str(), s3.endpoint.as_str()), ("", "us-east-1", ""));
+        assert!(!s3.path_style);
+        assert!(!s3.allow_insecure_http, "HTTP sem TLS só ligado de propósito");
+        assert!(s3.public_endpoint.is_empty(), "as URLs assinadas usam o endpoint");
+        assert!(s3.ca_file.is_empty(), "as raízes públicas embutidas");
+        assert_eq!(s3.timeout, HumanDuration::from_secs(30));
+        assert_eq!(s3.part_size, 8 * 1024 * 1024);
+
+        let toml = "[storage]\nservice = \"s3\"\n[storage.s3]\nbucket = \"loja-arquivos\"\nregion = \"auto\"\n\
+                    endpoint = \"https://conta.r2.cloudflarestorage.com\"\npath_style = true\ntimeout = \"5s\"\n\
+                    part_size = 16777216\nallow_insecure_http = true\n\
+                    public_endpoint = \"https://arquivos.loja.com\"\nca_file = \"config/ca.pem\"\n";
+        let dir = project(&[("rors.toml", toml)]);
+        let vars = vec![
+            ("RORS__STORAGE__S3__ACCESS_KEY_ID", "AKIDEXEMPLO"),
+            ("RORS__STORAGE__S3__SECRET_ACCESS_KEY", "segredo-ficticio"),
+        ];
+        let s3 = loader(&dir).env_vars(vars).load().unwrap().framework().storage.s3.clone();
+        assert_eq!((s3.bucket.as_str(), s3.region.as_str()), ("loja-arquivos", "auto"));
+        assert_eq!(s3.endpoint, "https://conta.r2.cloudflarestorage.com");
+        assert!(s3.path_style);
+        assert!(s3.allow_insecure_http);
+        assert_eq!(s3.public_endpoint, "https://arquivos.loja.com");
+        assert_eq!(s3.ca_file, "config/ca.pem");
+        assert_eq!(s3.timeout, HumanDuration::from_secs(5));
+        assert_eq!(s3.part_size, 16 * 1024 * 1024);
+        assert_eq!((s3.access_key_id.as_str(), s3.secret_access_key.as_str()), ("AKIDEXEMPLO", "segredo-ficticio"));
+        let debug = format!("{s3:?}");
+        assert!(!debug.contains("AKIDEXEMPLO") && !debug.contains("segredo-ficticio"), "{debug}");
+
+        for key in ["storage.s3.access_key_id", "storage.s3.secret_access_key"] {
+            assert!(Config::is_sensitive(key), "{key}");
+        }
+        for key in [
+            "storage.s3.bucket",
+            "storage.s3.region",
+            "storage.s3.endpoint",
+            "storage.s3.path_style",
+            "storage.s3.allow_insecure_http",
+            "storage.s3.public_endpoint",
+            "storage.s3.ca_file",
+            "storage.s3.timeout",
+            "storage.s3.part_size",
+        ] {
+            assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn outgoing_webhooks_take_url_and_secret_from_the_environment_and_refuse_unsafe_settings() {
+        let secret = "s".repeat(MIN_WEBHOOK_SECRET_BYTES);
+        let url = "https://parceiro.exemplo.com/hooks/t0k3n";
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().outgoing_webhooks.is_empty(), "nenhum destino por padrão");
+
+        let vars = |url: &'static str| {
+            vec![("RORS__OUTGOING_WEBHOOKS__PARCEIRO__URL", url), ("RORS__OUTGOING_WEBHOOKS__PARCEIRO__SECRET", "")]
+        };
+        let dir = project(&[("rors.toml", "[outgoing_webhooks.parceiro]\ntimeout = \"3s\"\n")]);
+        let mut with = vars(url);
+        with[1].1 = secret.as_str();
+        let cfg = loader(&dir).env("production").env_vars(with.clone()).load().unwrap();
+        let dest = &cfg.framework().outgoing_webhooks["parceiro"];
+        assert_eq!((dest.url.as_str(), dest.secret.as_str()), (url, secret.as_str()));
+        assert_eq!(dest.header, "webhook-signature");
+        assert_eq!(dest.timeout.as_duration(), std::time::Duration::from_secs(3));
+        assert!(!dest.allow_private_networks, "redes privadas recusadas por padrão");
+        let debug = format!("{dest:?}");
+        assert!(!debug.contains(&secret) && !debug.contains("t0k3n"), "o Debug esconde a URL e o segredo: {debug}");
+        for key in ["outgoing_webhooks.parceiro.url", "outgoing_webhooks.parceiro.secret"] {
+            assert!(Config::is_sensitive(key), "{key}");
+        }
+        assert!(!Config::is_sensitive("outgoing_webhooks.parceiro.timeout"));
+        assert!(Config::explain("outgoing_webhooks.parceiro.allow_private_networks").is_some());
+        // `config show`, o painel e o MCP mostram só a origem: o token do caminho e da query some.
+        let shown = Config::display_value("outgoing_webhooks.parceiro.url", &Value::String(format!("{url}?token=abc")));
+        assert_eq!(shown, Value::String("https://parceiro.exemplo.com/****".into()));
+        let shown = Config::display_value("outgoing_webhooks.parceiro.url", &Value::String("lixo".into()));
+        assert_eq!(shown, Value::String("****".into()));
+        let defaults = OutgoingWebhookSection::default();
+        assert_eq!(defaults.timeout.as_duration(), std::time::Duration::from_secs(10));
+
+        let refused = |env: &str, toml: &str, vars: Vec<(&str, &str)>| {
+            let dir = project(&[("rors.toml", toml)]);
+            loader(&dir).env(env).env_vars(vars).load().unwrap_err().to_string()
+        };
+        let base = "[outgoing_webhooks.parceiro]\n";
+        let err = refused("production", base, vec![]);
+        assert!(err.contains("`url` é obrigatória") && err.contains("RORS__OUTGOING_WEBHOOKS__PARCEIRO__URL"), "{err}");
+        let err = refused("production", base, vars(url));
+        assert!(err.contains("32 bytes") && err.contains("RORS__OUTGOING_WEBHOOKS__PARCEIRO__SECRET"), "{err}");
+        let mut http = vars("http://parceiro.exemplo.com/hooks");
+        http[1].1 = secret.as_str();
+        let err = refused("production", base, http.clone());
+        assert!(err.contains("`http://`") && err.contains("production"), "{err}");
+        let dir = project(&[("rors.toml", base)]);
+        assert!(loader(&dir).env("test").env_vars(http).load().is_ok(), "o `http://` vale nos testes");
+        for bad in ["ftp://x", "https://usuario:senha@x.com/h", "https:///h", "https://x .com"] {
+            let mut v = vars("");
+            v[0].1 = bad;
+            v[1].1 = secret.as_str();
+            let err = refused("production", base, v);
+            assert!(err.contains("`url`"), "{bad}: {err}");
+        }
+        let err = refused("production", "[outgoing_webhooks.parceiro]\ntimeout = \"2m\"\n", with.clone());
+        assert!(err.contains("timeout"), "{err}");
+        let err = refused("production", "[outgoing_webhooks.parceiro]\nheader = \"x y\"\n", with.clone());
+        assert!(err.contains("header"), "{err}");
+        for reserved in ["Host", "content-length", "transfer-encoding", "webhook-id"] {
+            let toml = format!("[outgoing_webhooks.parceiro]\nheader = \"{reserved}\"\n");
+            let err = refused("production", &toml, with.clone());
+            assert!(err.contains("enquadramento"), "{reserved}: {err}");
+        }
+        let err = refused("production", "[outgoing_webhooks.parceiro]\nurls = \"x\"\n", with);
+        assert!(err.contains("urls"), "um campo desconhecido é recusado: {err}");
     }
 
     #[test]
@@ -3821,6 +4646,20 @@ mod tests {
         assert!(err.contains("database.sticky_reads"), "{err}");
     }
 
+    /// ADR 0473: o SQLite em arquivo usa WAL por padrão, `delete` volta ao journal de reversão e
+    /// outro modo é recusado.
+    #[test]
+    fn sqlite_journal_mode_defaults_to_wal_and_can_be_delete() {
+        assert_eq!(DatabaseSection::default().sqlite_journal_mode, SqliteJournalMode::Wal);
+        let dir = project(&[("rors.toml", "[database]\nsqlite_journal_mode = \"delete\"\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().database.sqlite_journal_mode, SqliteJournalMode::Delete);
+        let wal = loader(&dir).set("database.sqlite_journal_mode", "wal").load().unwrap();
+        assert_eq!(wal.framework().database.sqlite_journal_mode.as_pragma(), "WAL");
+        let err = loader(&dir).set("database.sqlite_journal_mode", "memory").load().unwrap_err().to_string();
+        assert!(err.contains("sqlite_journal_mode"), "{err}");
+    }
+
     /// ADR 0339: a espera por lock das migrations vale 10s por padrão, `0s` desliga e passa de
     /// 10m é recusado.
     #[test]
@@ -3858,6 +4697,20 @@ mod tests {
             let err = loader(&dir).load().expect_err(toml).to_string();
             assert!(err.contains("n_plus_one"), "{toml}: {err}");
         }
+    }
+
+    #[test]
+    fn reads_by_id_only_warn_by_default_and_can_be_denied() {
+        assert_eq!(SecuritySection::default().authz.reads_by_id, ReadsById::Warn);
+        let dir = project(&[("rors.toml", "[security.authz]\nreads_by_id = \"deny\"\n")]);
+        let cfg = loader(&dir).load().unwrap();
+        assert_eq!(cfg.framework().security.authz.reads_by_id, ReadsById::Deny);
+        assert_eq!(ReadsById::Deny.as_str(), "deny");
+        let cfg = loader(&dir).env_vars([("RORS__SECURITY__AUTHZ__READS_BY_ID", "warn")]).load().unwrap();
+        assert_eq!(cfg.framework().security.authz.reads_by_id, ReadsById::Warn);
+        let dir = project(&[("rors.toml", "[security.authz]\nreads_by_id = \"strict\"\n")]);
+        let err = loader(&dir).load().expect_err("valor desconhecido").to_string();
+        assert!(err.contains("reads_by_id"), "{err}");
     }
 
     #[test]
@@ -3936,6 +4789,48 @@ mod tests {
         mailer.insert("smtp".into(), Value::Table(smtp));
         let shown = Config::display_value("mailer", &Value::Table(mailer)).to_string();
         assert!(!shown.contains("s3nh4"), "{shown}");
+    }
+
+    #[test]
+    fn smtp_plaintext_on_the_internal_network_is_off_by_default_and_can_be_turned_on() {
+        let dir = project(&[]);
+        let smtp = loader(&dir).load().unwrap().framework().mailer.smtp.clone();
+        assert!(!smtp.allow_insecure_plaintext, "SMTP sem TLS só ligado de propósito");
+        let dir = project(&[("rors.toml", "[mailer.smtp]\nallow_insecure_plaintext = true\n")]);
+        assert!(loader(&dir).load().unwrap().framework().mailer.smtp.allow_insecure_plaintext);
+        let dir = project(&[]);
+        let vars = vec![("RORS__MAILER__SMTP__ALLOW_INSECURE_PLAINTEXT", "true")];
+        assert!(loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.allow_insecure_plaintext);
+        let key = "mailer.smtp.allow_insecure_plaintext";
+        assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
+    }
+
+    /// ADR 0476: sem `ca_file`, as raízes públicas; com ele, o caminho do arquivo.
+    #[test]
+    fn smtp_ca_file_is_empty_by_default_and_can_be_set() {
+        let dir = project(&[]);
+        assert!(loader(&dir).load().unwrap().framework().mailer.smtp.ca_file.is_empty());
+        let dir = project(&[("rors.toml", "[mailer.smtp]\nca_file = \"config/smtp-ca.pem\"\n")]);
+        assert_eq!(loader(&dir).load().unwrap().framework().mailer.smtp.ca_file, "config/smtp-ca.pem");
+        let vars = vec![("RORS__MAILER__SMTP__CA_FILE", "/etc/ca.pem")];
+        assert_eq!(loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.ca_file, "/etc/ca.pem");
+        let key = "mailer.smtp.ca_file";
+        assert!(Config::explain(key).is_some() && !Config::is_sensitive(key), "{key}");
+    }
+
+    /// ADR 0482: o compose do Coolify passa a porta com o padrão e o usuário e a senha vazios
+    /// (`${VAR:-}`). Vazios, eles valem como ausentes (um SMTP sem autenticação), e a porta é
+    /// lida como número.
+    #[test]
+    fn empty_smtp_credentials_from_the_environment_mean_no_authentication() {
+        let dir = project(&[]);
+        let vars = vec![
+            ("RORS__MAILER__SMTP__PORT", "587"),
+            ("RORS__MAILER__SMTP__USERNAME", ""),
+            ("RORS__MAILER__SMTP__PASSWORD", ""),
+        ];
+        let smtp = loader(&dir).env_vars(vars).load().unwrap().framework().mailer.smtp.clone();
+        assert_eq!((smtp.port, smtp.username.as_str(), smtp.password.as_str()), (587, "", ""));
     }
 
     #[test]
@@ -4193,6 +5088,14 @@ mod tests {
         assert!(loader(&dir).load().unwrap().framework().web.traceparent);
         let off = loader(&dir).set("web.traceparent", false).load().unwrap();
         assert!(!off.framework().web.traceparent);
+    }
+
+    #[test]
+    fn request_decompression_is_off_by_default_and_can_be_turned_on() {
+        let dir = project(&[]);
+        assert!(!loader(&dir).load().unwrap().framework().web.request_decompression);
+        let on = loader(&dir).set("web.request_decompression", true).load().unwrap();
+        assert!(on.framework().web.request_decompression);
     }
 
     #[test]

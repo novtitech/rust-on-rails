@@ -81,8 +81,9 @@ fn ai_without_a_mode_exits_with_2_and_explains_the_usage() {
 /// que alocar mais em toda requisição falha aqui; uma que alocar menos deve baixar o teto.
 /// O `ETag` ligado por padrão custa 3 nas respostas `200` de `GET` (ADR 0163). O limitador fica
 /// ligado, como no padrão: a chave dele é montada na pilha e não aloca (ADR 0371). O nonce da
-/// CSP vive no próprio valor, sem `Arc` (ADR 0372).
-const MAX_OVERHEAD_ALLOCS: f64 = 33.0;
+/// CSP vive no próprio valor, sem `Arc` (ADR 0372). O `ETag` lê um corpo de um pedaço só sem a
+/// fila do `to_bytes` do Axum (ADR 0062).
+const MAX_OVERHEAD_ALLOCS: f64 = 32.0;
 
 #[test]
 fn allocations_per_request_stay_under_the_ceiling() {

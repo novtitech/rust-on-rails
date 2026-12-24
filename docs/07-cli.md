@@ -44,6 +44,7 @@ rors
 │   ├── document   <Nome>              documento MongoDB · `wide_row` Cassandra · `kv` Redis
 │   ├── rbac                           papéis, permissões e enum Permission
 │   ├── data_migration <Nome>          backfill em lotes, retomável
+│   ├── rename_column <Record> <campo> <nova>  expand e migrate de uma renomeação (ADR 0413)
 │   ├── decision   "<título>"          ADR em docs/decisions/ com o número seguinte (ADR 0214)
 │   ├── monitoring [--grafana --prometheus --slo]  dashboards, alertas, ServiceMonitor, SLOs (ADRs 0217 a 0219)
 │   ├── otel-collector                 configuração do Collector
@@ -108,13 +109,14 @@ rors
 
 ### `rors new ecommerce`
 
-> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)).
+> Planejado. Hoje o `rors new` cria o projeto com SQLite, e `--db postgres|none` muda o banco (seção 7.5). O preset `fullstack` (padrão) cria `web/` com React, Vite, Tailwind e `@inertiajs/react`; `--preset api` e `--preset minimal` não criam ([ADR 0017](decisoes/0017-frontend-no-rors-new.md)). Com `web/package.json`, o `rors verify` ganha as etapas `contracts` (`contracts --check`, sem gravar; `web/src/generated` desatualizado é `warning`) e `web` (`npm run typecheck`; sem `node_modules` ou sem npm é `warning`, e `failed` com a variável `CI` definida). No CI, use também `rors contracts --check`, que falha. Todo projeto novo traz `config/locales/pt-BR/app.ftl` e `config/locales/en/app.ftl`, um `build.rs` e `.i18n(rors::locales!())` ([ADR 0026](decisoes/0026-i18n-fluent.md)). `--api` e `--microservice` são atalhos de `--preset api` e `--preset microservice`, e juntos com `--preset` são recusados. O preset `microservice` cria a API sem `web/` com a fila de jobs ligada (`.jobs()` e a migration `create_rors_jobs`) e exige banco; a autenticação JWT e a mensageria do docs/17 são planejadas ([ADR 0446](decisoes/0446-atalhos-api-e-microservice.md)). Todo projeto novo também traz o `Dockerfile` e o `.dockerignore` na raiz e, com `--db postgres`, o `deploy/docker-compose.yml` de desenvolvimento; `--no-docker` deixa os três de fora ([ADR 0445](decisoes/0445-docker-no-rors-new.md)).
 
 ```bash
 rors new ecommerce                                  # PostgreSQL + React + Bridge (padrão)
 rors new ecommerce --db mysql|mariadb|sqlite|sqlserver
 rors new ecommerce --frontend react|leptos|htmx|none
-rors new ecommerce --api                            # só API (sem web/, sem sessões/CSRF)
+rors new ecommerce --api                            # atalho de --preset api: só API, sem web/
+rors new pagamentos --microservice                  # atalho de --preset microservice: API com a fila de jobs
 rors new ecommerce --ssr --islands
 rors new ecommerce --jobs db|redis --cable pg|redis|nats
 rors new ecommerce --preset fullstack|api|minimal|enterprise|microservice|worker|@org/preset
@@ -128,7 +130,8 @@ Saída:
   create  ecommerce/db/migrations/m20261205115800_create_rors_infra.rs
   create  ecommerce/config/{default,development,test,production,database,jobs,deploy}.toml
   create  ecommerce/web/ (vite + react + ts + tailwind)
-  create  ecommerce/deploy/{Dockerfile,docker-compose.yml}
+  create  ecommerce/{Dockerfile,.dockerignore}
+  create  ecommerce/deploy/docker-compose.yml   # com --db postgres
      run  cargo fetch
      run  pnpm install
      run  git init && git add -A
@@ -140,7 +143,7 @@ Saída:
 
 ### `rors generate model Product`
 
-> O `enum{a,b}` existe ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)), gravado como texto, sem tipo no banco. O tipo `json` existe ([ADR 0365](decisoes/0365-tipo-json-nos-geradores.md)). Os tipos `decimal`, `money`, `uuid` e `attachment` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
+> O `enum{a,b}` existe ([ADR 0076](decisoes/0076-enums-gravados-como-texto.md)), gravado como texto, sem tipo no banco. O tipo `json` existe ([ADR 0365](decisoes/0365-tipo-json-nos-geradores.md)), e o `uuid` também ([ADR 0418](decisoes/0418-tipo-uuid-nos-geradores.md)). O `attachment` existe ([ADR 0437](decisoes/0437-tipo-attachment-nos-geradores.md)): `contract:attachment` vira a coluna `contract_key`, uma `string` de até 512 bytes com a chave do arquivo no `rors-storage`, conferida no changeset por uma função gerada (`#[validate(custom = contract_key_is_an_upload)]`) que chama `StorageKey::check_in(key, "leases/contract")`: a chave precisa ser de um arquivo enviado em `<tabela>/<campo>/`, e outra dá `422` ([ADR 0439](decisoes/0439-chave-do-attachment-presa-ao-campo.md)). A factory gera uma chave válida por linha nesse prefixo, e o teste do `generate api` manda uma chave de exemplo nele. No `scaffold`, cada `attachment` ganha a action de upload `POST /<recurso>/uploads/<campo>`, com a policy das escritas, e a de download `GET /<recurso>/{id}/<campo>`, com `Range`. No serviço `s3`, a de download redireciona para uma URL pré-assinada que vale 5 minutos, e o navegador baixa direto do bucket ([ADR 0450](decisoes/0450-download-pre-assinado-no-scaffold.md)). O formulário ganha um campo de arquivo, que envia pelo `uploadFile` do `@rors/react` ao escolher e guarda a chave devolvida. Cada `attachment` também ganha `POST /<recurso>/uploads/<campo>/direct` e `/confirm`, com a mesma policy: no `s3`, o `uploadFile` pede a URL, envia o arquivo direto ao bucket e confirma; no `disk` e no `memory`, a URL vem `null`, e o arquivo vai pela action de upload. O `web/src/rors/upload.ts` antigo, sem o envio direto, é trocado pelo atual só se estiver intacto; editado, fica, e o formulário envia só pela action de upload ([ADR 0454](decisoes/0454-envio-direto-no-scaffold.md)). Além disso, a página Show ganha o link "Baixar". Com `'foto:attachment{png,jpeg}'` (entre aspas, por causa do shell), o campo aceita só esses tipos, conferidos pelos primeiros bytes: o `scaffold` gera a constante `MEMBERS_PHOTO_KINDS`, que as actions passam ao `put_upload_as`, ao `start_direct_upload_as` e ao `finish_direct_upload_as` (outro conteúdo recebe `415`), e o campo de arquivo ganha `accept="image/png,image/jpeg"`. Os nomes válidos são `pdf`, `png`, `jpeg` (ou `jpg`), `gif`, `webp` e `zip`; no `model`, no `resource` e no `migration`, que não geram upload, a lista é recusada ([ADR 0458](decisoes/0458-tipos-aceitos-no-attachment.md)). O projeto recebe `.storage()`, o `memory` em `config/test.toml` e `/storage` no `.gitignore`. No scaffold com dono (`--owner`), cada usuário envia para a própria pasta, `<tabela>/<campo>/<id>/`: o cadastro e a alteração só aceitam chaves dela (`422` no campo pela função gerada `<tabela>_files_of`), e só o dono baixa (o de outro usuário é `404`); o `rors g api` recusa um Record com dono e arquivo ([ADR 0459](decisoes/0459-upload-no-scaffold-com-dono.md)). Os uploads órfãos (enviados e nunca gravados num registro, ou que um descarte não apagou) saem pelo job agendado `DiscardOrphan<Record>Files` em `<fatia>/jobs.rs`, todo dia às 04:17 (UTC). Ele chama `discard_orphan_<tabela>_files(ctx, now)`, que lista o prefixo de cada campo e descarta os arquivos mais velhos que `<TABELA>_ORPHAN_AGE` (um dia) que nenhum registro aponta (com `with_deleted()`, por causa do `soft_delete`). Uma trava para a limpeza com erro quando, passados `<TABELA>_ORPHAN_GUARD` (100) órfãos, mais da metade dos arquivos antigos não tem registro: é o banco vazio, restaurado ou de outro ambiente apontando para o mesmo storage (cada ambiente precisa da própria pasta ou do próprio bucket). Se o projeto ainda não tem a fila de jobs, o scaffold liga `.jobs()` e gera a migration `create_rors_jobs`, e a CLI lembra o `rors db migrate` e o worker ([ADR 0461](decisoes/0461-limpeza-dos-uploads-orfaos.md)). A coluna do `attachment` é única, também num Record com tenant, de modo que cada arquivo pertence a um registro só; no `scaffold`, a alteração descarta do storage o arquivo substituído, e a exclusão, os do registro, com `ctx.storage().discard(&chave)`, que nunca falha e manda o erro para o log ([ADR 0441](decisoes/0441-arquivo-unico-e-descartado.md)). Os tipos `decimal` e `money` e a pergunta sobre `rors db migrate` são planejados. As factories existem como funções geradas, não como `factory!` ([ADR 0067](decisoes/0067-factories-geradas.md)). O que existe hoje está na seção 7.5.
 
 ```bash
 rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
@@ -154,9 +157,11 @@ rors g model Product name:string:120 slug:string:uniq price:decimal{12,2} \
 | `db/seeds/factories.rs` | `product_form(n)` e `create_product(n, exec)` com dados fictícios válidos ([ADR 0067](decisoes/0067-factories-geradas.md)) |
 | `app/src/features/catalog/tests/product_test.rs` | Teste de persistência e validações |
 
+**Com `--tenant`** ([ADR 0405](decisoes/0405-model-com-tenant.md)), depois do `rors g tenant`, o Record é de uma organização: a coluna `organization_id` (FK com `ON DELETE CASCADE` e índice), `#[record(.., tenant = "organization_id", belongs_to(Organization))]`, o changeset sem a coluna (o `create` a preenche com o tenant do escopo), cada `:uniq` como índice único com a organização e o teste gravando dentro de `with_tenant`. No `resource` ([ADR 0411](decisoes/0411-resource-com-tenant.md)), cada uma das cinco actions pede login (`Current<User>`, `401` sem ele) e chama `require_organization()?`, gerada uma vez por `actions.rs`: sem a organização do subdomínio no escopo, `404` "Nenhuma organização neste endereço.". O filtro do Record faz o resto, e o id de outra organização é `404`. O teste HTTP usa duas organizações (`acme.localhost` e `globex.localhost`). Todo membro lê e altera; onde só alguns podem, chame `authorize!(..)`. O `scaffold` recusa o `--tenant`.
+
 **Convenções:** sem `--in`, a fatia se chama `products` (plural do record). `references` cria `category_id` + FK + índice + associação. A CLI pergunta se deve rodar `rors db migrate`.
 
-**Tipos de campo:** `string[:limite]`, `text`, `integer`, `bigint`, `decimal{p,s}`, `money`, `boolean`, `date`, `datetime`, `uuid`, `json<Tipo>`, `enum{a,b,c}` (gera enum Rust + tipo no banco), `references`, `attachment` (rors-storage). Modificadores: `:uniq`, `:index`, `:null`, `:default=x`.
+**Tipos de campo:** `string[:limite]`, `text`, `integer`, `bigint`, `decimal{p,s}`, `money`, `boolean`, `date`, `datetime`, `uuid`, `json<Tipo>`, `enum{a,b,c}` (gera enum Rust + tipo no banco), `references`, `attachment` ou `attachment{png,jpeg}` (rors-storage). Modificadores: `:uniq`, `:index`, `:null`, `:default=x`.
 
 ### `rors generate controller Product`
 
@@ -192,6 +197,18 @@ O nome é interpretado por convenção, como no Rails. A tabela abaixo é o plan
 
 Disponível desde o [ADR 0104](decisoes/0104-generate-data-migration.md). Cria `db/data_migrations/d<carimbo>_backfill_product_slugs.rs` com a função `#[rors::data_migration]` e o exemplo de lote no comentário, registra o módulo em `db/data_migrations/mod.rs` (criado na primeira vez) e, na primeira vez, declara `mod data_migrations;` em `src/lib.rs`, logo depois de `mod migrations;`. Até ser escrita, a função gerada devolve `RORS-DB-035`: o `rors db data` para nela sem gravar nada, e ela nunca fica marcada como concluída vazia. Aceita `--dry-run` e `--json`, e também `rors g data-migration`; no MCP, `kind: "data_migration"`.
 
+### `rors generate rename_column Product stock quantity`
+
+Disponível desde o [ADR 0413](decisoes/0413-generate-rename-column.md). Gera as fases "expand" e "migrate" do expand/contract ([docs/04 §4.11](04-camada-de-dados.md#411-migrations)):
+
+- a migration `add_quantity_to_products`, com a coluna nova anulável e o tipo do campo (`String` vira `text`);
+- `dual_write(stock = "quantity")` no `#[record(..)]` de `Product`, com o `records.rs` formatado;
+- a migration de dados `backfill_products_quantity`, já escrita, que copia `stock` para `quantity` em lotes de 500 com `rors db data`.
+
+Recusa um campo que não existe, a coluna nova que já é campo, o `id`, a coluna do tenant e uma fase "expand" já gerada. Também recusa referências, enums e newtypes, dizendo o passo a passo manual. Os índices da coluna antiga não são copiados: o aviso final pede para recriá-los. A fase "contract" fica à mão por enquanto. Aceita `--dry-run` e `--json`, e também `rors g rename-column`. No MCP, `kind: "rename_column"` com `name`, `field` e `column` ([ADR 0414](decisoes/0414-rename-column-no-mcp.md)), e a receita está no `AGENTS.md` gerado.
+
+`--phase switch` ([ADR 0415](decisoes/0415-fase-switch-do-rename-column.md)) gera a fase 3, num deploy depois do `rors db data`. Em `records.rs`, o campo `stock` passa a se chamar `quantity` no Record e nos Changesets dele (`#[changeset(for = Product)]`) e nos literais desses Changesets em `db/seeds/factories.rs`, e `dual_write(stock = "quantity")` vira `dual_write(quantity = "stock")`. O Record lê a coluna nova e continua gravando a antiga, que a versão anterior ainda lê durante a troca. Não gera migration. Recusa um Record sem a fase "expand" desta coluna nova e uma fase "switch" já gerada. O próximo passo é o `cargo check`, que aponta os usos de `.stock` nas actions e nos testes. A chave JSON dos Changesets muda; `#[serde(rename = "stock")]` no campo mantém a chave antiga. No MCP, `phase: "switch"`.
+
 ### `rors generate page orders/Checkout`
 
 Disponível desde o [ADR 0216](decisoes/0216-generate-page.md), para uma fatia que já existe de um projeto com `web/` (preset `fullstack`). Em `src/features/orders/pages.rs`, criado ou estendido, gera as props `CheckoutProps` (`Serialize` e `Contract`) e a action `GET /orders/checkout` (`orders.checkout`), que devolve `Page::new("orders/Checkout", ..)`. Também cria o componente `web/src/pages/orders/Checkout.tsx`, com as props tipadas de `@/generated/contracts`, e o teste `tests/page_orders_checkout.rs`, que visita a página como o Inertia e confere o componente. `--path /carrinho` troca o caminho, que aceita minúsculas, dígitos, `-`, `_` e `/`, sem parâmetros: páginas com `{id}` são escritas à mão, como no `scaffold`. A página nasce pública, e o gerador avisa para exigir o login antes de mostrar dados de alguém. Uma rota, função, props, componente ou teste que já existem são recusados sem gravar nada. O próximo passo é o `rors contracts`. Também pela ferramenta MCP `generate` (`kind: "page"`).
@@ -199,6 +216,17 @@ Disponível desde o [ADR 0216](decisoes/0216-generate-page.md), para uma fatia q
 `--defer resumo` ([ADR 0284](decisoes/0284-prop-adiada-no-generate-page.md)) gera a página com a prop adiada `resumo` (snake_case): `pub resumo: Option<String>` com `skip_serializing_if`, a action com o `PartialReload` que só a calcula em `reload.requested("orders/Checkout", "resumo")` e devolve a `Page` com `.defer("resumo")`, o componente com `<Deferred data="resumo" fallback={…}>` e o teste que confere a primeira visita (a prop em `deferredProps`, fora das props) e a recarga parcial (a prop nas props). No MCP, `defer` com `kind: "page"`.
 
 `--nav` ([ADR 0317](decisoes/0317-pagina-no-menu.md)) põe a página no menu do `AppLayout`: o link `{ label: "Checkout", href: routes.orders.checkout() }` entra em `web/src/layouts/nav.ts`, acima da marca `// rors:nav` ([ADR 0316](decisoes/0316-menu-de-navegacao-do-scaffold.md)). Sem o arquivo ou sem a marca, o gerador recusa e não grava nada. Sem `--nav`, o menu fica como está, porque muitas páginas são passos de um fluxo. No MCP, `nav: true` com `kind: "page"`.
+
+### `rors generate layout admin`
+
+Disponível desde o [ADR 0447](decisoes/0447-layouts-por-pasta.md), num projeto com `web/` (preset `fullstack`). Cria `web/src/pages/admin/layout.tsx` com o componente `AdminLayout`, que envolve as páginas de `web/src/pages/admin/` e das subpastas dentro do `AppLayout`. Uma pasta aninhada (`admin/reports`) vira `AdminReportsLayout`. A pasta aceita de 1 a 8 partes em minúsculas ASCII, dígitos, `_` e `-`; o gerador nunca sobrescreve e, num projeto de antes do ADR 0447, avisa o que falta no `web/src/main.tsx`. O layout é só visual: o acesso continua na action.
+
+```text
+$ rors generate layout admin
+  create  web/src/pages/admin/layout.tsx
+
+  ✔ Próximo passo: escreva a moldura; as páginas da pasta já a usam (o acesso continua na action)
+```
 
 ### `rors generate port orders PaymentGateway`
 
@@ -293,6 +321,16 @@ Gera a fatia `accounts` **com o código no projeto**, como o gerador de autentic
 > - `tests/rbac.rs`.
 >
 > Na action: `authorize!(permissions_of(user.id, &ctx.db()).await?.require(Perm::OrdersRefund))?;`. Não há tela para os papéis: o gerador avisa para criá-los num seed ou numa action protegida por `Perm::RolesManage`. Também pela ferramenta MCP `generate` (`kind: "rbac"`).
+
+### `rors generate tenant`
+
+> **Estado ([ADR 0404](decisoes/0404-generate-tenant.md)):** `rors g tenant [--dry-run] [--json]`, num projeto com `rors g auth`, gera na fatia `accounts` as organizações como tenant ([multi-tenant por linha](04-camada-de-dados.md)):
+> - a migration `create_organizations`, com `organizations` (`name` e `slug` único, até 63 caracteres) e `memberships` (as organizações de cada conta, sem repetir, com `ON DELETE CASCADE` a partir das duas) e, quando a fila não tem, a coluna do tenant em `rors_jobs` (`add_job_tenant`);
+> - `accounts/organizations.rs` com os Records `Organization` e `Membership`, `create_organization(nome, slug, dono, &mut tx)` (o dono entra como membro; slug fora do formato de subdomínio, ou repetido, é `422`), `add_member`, `remove_member` e o resolvedor `OrganizationTenant`, ligado com `.tenant::<features::accounts::OrganizationTenant>()` no `App::builder()`;
+> - `GET /organization`, com login, que devolve a organização da requisição;
+> - `tests/organizations.rs`.
+>
+> O resolvedor lê o subdomínio com `rors::tenant_subdomain` ([ADR 0403](decisoes/0403-tenant-pelo-subdominio.md)). Sem subdomínio ou sem login, a requisição não tem tenant. Com login, só um membro entra; o subdomínio desconhecido e a organização de outra pessoa recebem o mesmo `404`. Marque os Records de cada organização com `#[record(tenant = "organization_id")]`, ou gere-os com `rors g model .. --tenant` ([ADR 0405](decisoes/0405-model-com-tenant.md)). O módulo exporta também `NewOrganization`. O gerador recusa, sem mudar nada, um app que já liga um `.tenant::<..>()`. Também pela ferramenta MCP `generate` (`kind: "tenant"`).
 
 ### `rors generate mailer accounts boas_vindas`
 
@@ -444,6 +482,7 @@ Pipeline (falha rápido):
 rors deploy                          # usa o alvo padrão de config/deploy.toml
 rors deploy production --target ssh|docker|fly|k8s   # planejado
 rors deploy k8s --eject kustomize [--image ghcr.io/org/app:1.4.2|ghcr.io/org/app@sha256:…] [--host loja.exemplo.com.br [--gateway infra/publico[:https]]] [--keda] [--external-secrets vault-producao] [--worker critico=critical] [--rps 50] [--rollouts [--canary-steps 10:5m,25:10m,50:manual]] [--prometheus http://prometheus.monitoring:9090] [--web-replicas 3-20] [--worker-replicas 2-30] [--worker-replicas critico:1-5] [--web-resources cpu=250m,memory=256Mi,memory-limit=1Gi] [--worker-resources memory-limit=1Gi] [--worker-resources critico:cpu=1,memory=1Gi] [--migrate-resources cpu=1,memory=2Gi,memory-limit=4Gi] [--migrate-timeout 30m]  # ADRs 0224, 0225, 0227 a 0229, 0232, 0236, 0237, 0300 a 0302, 0306, 0311, 0312, 0314, 0315 e 0338
+rors deploy coolify --eject compose [--image ghcr.io/org/app:1.4.2] [--with-postgres] [--with-mailpit] [--with-seaweedfs] [--dry-run] [--json]   # ADR 0467, 0470, 0474
 rors deploy rollback                 # volta para a release anterior
 rors deploy status | logs | exec "migrate"
 ```
@@ -467,6 +506,7 @@ app = "ecommerce-staging"
 |------|-----------|
 | `ssh` | Envia o binário ou a imagem, gerencia os papéis com systemd ou containers e faz troca sem downtime atrás do proxy embutido |
 | `docker` | Build e push da imagem para o registry configurado |
+| `coolify` | `rors deploy coolify --eject compose` grava `deploy/coolify/docker-compose.yml` com `migrate`, `web` (com o `healthcheck` pelo `<app> health`) e, com `.jobs()`, `worker`; com `--with-postgres`, também o PostgreSQL, com as credenciais geradas pelo Coolify. Com `.mailer()`, o SMTP que `production` exige; com `--with-mailpit`, um Mailpit com a interface protegida por senha. Com `--with-seaweedfs` e `.storage()`, um SeaweedFS com os arquivos num bucket privado, criado por um serviço que termina ([ADR 0467](decisoes/0467-deploy-coolify.md), [ADR 0470](decisoes/0470-email-no-compose-do-coolify.md), [ADR 0474](decisoes/0474-seaweedfs-no-compose-do-coolify.md), docs/11 §Coolify) |
 | `fly` | Gera o `fly.toml` e faz o deploy com processos por papel |
 | `k8s` | `rors deploy k8s --eject kustomize` grava em `deploy/k8s/` os Deployments `web` e `worker`, o Job de migração (em `deploy/k8s/migrate/`), Service, HPA, PDB, NetworkPolicy e, com `--host`, o Ingress com TLS ([ADR 0224](decisoes/0224-deploy-k8s-kustomize.md)) ou, com `--gateway`, um `HTTPRoute` do Gateway API ([ADR 0228](decisoes/0228-gateway-api.md)), preso a um listener com `--gateway infra/publico:https` ([ADR 0323](decisoes/0323-listener-do-gateway.md)); `--external-secrets` cria os Secrets pelo External Secrets Operator ([ADR 0229](decisoes/0229-external-secrets.md)); `--keda` escala o worker pela fila ([ADR 0225](decisoes/0225-keda-no-worker.md)); `--worker <nome>=<filas>` cria um worker por grupo de filas ([ADR 0232](decisoes/0232-grupos-de-worker-no-k8s.md)); `--rps <alvo> --prometheus <url>` troca o HPA do web por um `ScaledObject` do KEDA com CPU e requisições por segundo, lidas do Prometheus ([ADR 0236](decisoes/0236-escala-do-web-por-rps.md)); `--rollouts --prometheus <url>` troca o Deployment do web por um `Rollout` do Argo Rollouts em canary (20%, 50%, 100%), abortado se um SLO de `config/slo.toml` estourar ([ADR 0237](decisoes/0237-canary-com-argo-rollouts.md)); o Helm e aplicar no cluster são planejados |
 
@@ -480,6 +520,7 @@ rors explain model Product               # colunas, associações, schema e SQL 
 rors check authz [--json]                # actions de comando sem `authorize!(..)?;` nem `skip_authz` (RORS-SEC-020; ADR 0025)
 rors check boundaries [--json]           # regras de fronteira entre fatias (M3.5; ADR 0055)
 rors check sql [--json] [--env <amb>]    # prepara cada `sql!` no banco, sem executar (RORS-SQL-008; ADR 0068)
+rors check tenant [--json]               # Records com tenant e o resolvedor da requisição (aviso RORS-DB-046; ADRs 0391 e 0402)
 rors check i18n [--json]                 # traduções que faltam (RORS-I18N-006) e chaves sem uso (aviso); ADR 0078
 rors test --slice catalog --watch        # testes de uma fatia em modo watch
 rors jobs status                         # filas, latência, falhas
@@ -524,8 +565,8 @@ Em produção, a URL vem de `RORS__DATABASE__URL`, e sem ela o boot falha (`RORS
 | Comando | Gera |
 |---------|------|
 | `rors g migration <NomeEmCamel> [campos…]` | uma migration em `db/migrations/`, registrada no `mod.rs` |
-| `rors g model <Record> [campos…] [--in <fatia>]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs` |
-| `rors g resource <Record> [campos…] [--in <fatia>]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP |
+| `rors g model <Record> [campos…] [--in <fatia>] [--tenant]` | migration `create_<tabela>`, Record, changeset `<Record>Form` e teste de persistência em `tests/<tabela>.rs`; com `--tenant`, o Record de uma organização (ADR 0405) |
+| `rors g resource <Record> [campos…] [--in <fatia>] [--tenant]` | o mesmo do `model`, mais as cinco actions JSON (`index`, `show`, `create`, `update`, `delete`) e o teste HTTP; com `--tenant`, as actions de uma organização, com login e subdomínio (ADR 0411) |
 | `rors g api <Record> [--version v1]` | para um Record existente: `api/<versão>/<tabela>.rs` na fatia dele, com o `<Record>Resource` e as cinco actions em `/api/<versão>/<tabela>`, a policy da fatia e o teste HTTP ([ADR 0044](decisoes/0044-generate-api.md)) |
 | `rors g scaffold <Record> [campos…] [--in <fatia>] [--owner]` | só no preset `fullstack`: o mesmo do `resource`, mas com as 7 actions REST (as páginas `index`, `new`, `show` e `edit` pelo Bridge; `create`, `update` por `PATCH` e `delete` em JSON), as páginas em `web/src/pages/<tabela>/`, o formulário `web/src/components/<tabela>/<Record>Form.tsx`, a policy `manage_<record>` em `policies.rs` e o teste HTTP ([ADR 0042](decisoes/0042-generate-scaffold.md)); o `create`, o `update` e o `delete` gravam o flash ("Registro criado.", "Registro atualizado.", "Registro apagado.") que o `AppLayout` mostra na página seguinte ([ADR 0263](decisoes/0263-flash-no-scaffold.md)); o link da lista entra no menu de `web/src/layouts/nav.ts`, acima da marca `// rors:nav`, que o `AppLayout` mostra; sem a marca, o scaffold não mexe no menu ([ADR 0316](decisoes/0316-menu-de-navegacao-do-scaffold.md)) |
 
@@ -537,7 +578,7 @@ No `scaffold`, as leituras também são públicas, mas as escritas passam pela p
 
 Com `--owner` (exige `rors g auth`), cada registro é do usuário logado ([ADR 0071](decisoes/0071-scaffold-com-dono.md)): o Record ganha `user:references`, o corpo das escritas é o `<Record>Input`, sem o dono (um `user_id` no corpo é `422`), e a action grava o dono a partir da sessão. A lista mostra só os registros do usuário, e a policy `manage_<record>(user, registro)` já vem escrita, comparando o dono. A lista e as leituras por id passam pelo escopo `<Record>Policy` do mesmo `policies.rs`: para outro usuário, detalhe, edição, alteração e remoção respondem `404`, como um id que não existe ([ADR 0377](decisoes/0377-scaffold-com-dono-le-pelo-escopo.md)). Uma referência a outro Record com dono (`note:references` com `Note` também `--owner`) só aceita um registro do próprio usuário: a action lê o alvo pelo escopo dele, e o de outro usuário responde `404` ([ADR 0378](decisoes/0378-referencia-com-dono-pelo-escopo.md)); o alvo precisa estar na mesma fatia (`--in`). O `rors g api` desse Record gera a API com as mesmas regras: tudo exige login, a lista só traz os do usuário, e o corpo é o mesmo `<Record>Input`.
 
-**Campos:** `nome:tipo[:null|uniq|index|default=<valor>]` (e `string:<limite>`), com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary`, `json`, `references` e `enum{a,b}`. `json` gera um campo `rors::record::Json<serde_json::Value>` (`JSONB` no PostgreSQL, `TEXT` no SQLite) e não vale no `scaffold`, que não tem formulário para ele ([ADR 0365](decisoes/0365-tipo-json-nos-geradores.md)). `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
+**Campos:** `nome:tipo[:null|uniq|index|default=<valor>]` (e `string:<limite>`), com os tipos `string`, `text`, `integer`, `bigint`, `float`, `boolean`, `date`, `datetime` (ou `timestamp`), `binary`, `json`, `uuid`, `references` e `enum{a,b}`. `uuid` gera um campo `rors::record::Uuid` (`UUID` no PostgreSQL, 16 bytes no SQLite, [ADR 0417](decisoes/0417-uuid-como-campo-de-record.md)): os testes gerados mandam um UUID fixo, a factory usa `Uuid::now_v7()` e o `scaffold` mostra um campo de texto de 36 caracteres ([ADR 0418](decisoes/0418-tipo-uuid-nos-geradores.md)). `json` gera um campo `rors::record::Json<serde_json::Value>` (`JSONB` no PostgreSQL, `TEXT` no SQLite) e não vale no `scaffold`, que não tem formulário para ele ([ADR 0365](decisoes/0365-tipo-json-nos-geradores.md)). `category:references` cria `category_id`, a chave estrangeira e o índice, e liga ao Record `Category`, que já precisa existir em `src/features/*/records.rs`. Nomes que parecem segredo (`password`, `api_token`…) são recusados, porque o Record gerado devolve todos os campos em JSON.
 
 **Valor padrão:** `default=<valor>` vale para `string`, `text`, `integer`, `bigint`, `float` e `boolean` e vira `.default(<literal>)` na migration (`stock:integer:default=0`, `status:string:default=rascunho`). O valor é conferido contra o tipo: inteiro dentro da faixa, `float` finito, `boolean` só `true` ou `false`, texto com até 255 caracteres e sem caracteres de controle. O padrão vale só no banco: o Record e o changeset gerados continuam exigindo o campo nas requisições.
 
@@ -852,7 +893,7 @@ O `--json` traz `{"tool": "check.boundaries", "status": "passed" | "failed", "sl
 
 ### `rors check security`
 
-Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`) e `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/` e no `src/` das crates de `[workspace] members`, com a linha, [ADR 0258](decisoes/0258-check-security-no-workspace.md)). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. O `rors verify` roda o mesmo exame na etapa `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)): erro é falha, também fora do CI. No `examples/hello`:
+Disponível desde o [ADR 0137](decisoes/0137-check-security.md). `rors check security [--json]` lê o projeto sem compilar e lista cada exceção de segurança com o motivo: `allow_insecure` (chaves de `[security.allow_insecure]` no `rors.toml` e em `config/*.toml`, menos os `credentials*`), `csrf_skip` (cada `[[security.csrf.skip]]`), `skip_authz` (cada `#[action(.., skip_authz = "motivo")]` em `src/` e no `src/` das crates de `[workspace] members`, com a linha, [ADR 0258](decisoes/0258-check-security-no-workspace.md)) e `allow_private_networks`. Este último é cada `[outgoing_webhooks.<nome>]` com `allow_private_networks = true` no `rors.toml` e em `config/*.toml`, menos `config/development.toml` e `config/test.toml`, onde a opção serve ao receptor local dos testes ([ADR 0430](decisoes/0430-check-security-lista-destino-aberto.md)). Um `[[security.csrf.skip]]` sem `reason` é erro `RORS-SEC-004` e o comando sai com `1`; exceções com motivo saem com `0`, para revisão no PR. O `rors verify` roda o mesmo exame na etapa `security` ([ADR 0192](decisoes/0192-etapa-security-no-verify.md)): erro é falha, também fora do CI. No `examples/hello`:
 
 ```text
 $ rors check security
@@ -923,11 +964,13 @@ $ cargo run -p hello -- check tenant
 ✔ nenhum Record com `#[record(tenant = "..")]`
 ```
 
+O `rors check tenant [--json]` repassa ao binário do app. No `rors verify`, a etapa `tenant` roda o mesmo exame logo depois da `authz`: o aviso é `warning`, também no CI, e uma falha de compilação ou de boot é `failed` ([ADR 0402](decisoes/0402-etapa-tenant-no-verify.md)).
+
 Detalhes no [ADR 0391](decisoes/0391-check-tenant.md).
 
 ### `rors check authz`
 
-`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
+`rors check authz [--json]` (ou `<app> check authz`) lista as actions de comando (`POST`, `PUT`, `PATCH`, `DELETE`) sem a instrução `authorize!(..)?;` no corpo nem `#[action(.., skip_authz = "motivo")]`, e sai com código 1 (`RORS-SEC-020`). As actions com `skip_authz` aparecem com o motivo, para revisão. As leituras (`GET`) com um segmento `{id}` no caminho que não usam `Load<R, P>`, `authorize!` nem `skip_authz` aparecem num aviso, sem mudar o código de saída ([ADR 0376](decisoes/0376-check-authz-confere-leituras.md)): são as candidatas a IDOR. Com `security.authz.reads_by_id = "deny"`, elas saem no stderr com `✗ [RORS-SEC-022]` e o código de saída é 1; com comandos sem autorização também, o `code` continua `RORS-SEC-020` ([ADR 0416](decisoes/0416-leituras-por-id-negadas-no-check-authz.md)). As actions `#[action(.., sensitive)]`, cujo `authorize!` registra também o permitido ([ADR 0383](decisoes/0383-acoes-sensiveis.md)), aparecem no bloco "Sensíveis" e no campo `sensitive` do JSON, também sem mudar o código de saída; no `rors routes --json`, elas têm `"sensitive": true` ([ADR 0384](decisoes/0384-acoes-sensiveis-no-check-authz.md)). Uma action de comando com `Load` e sem `authorize!` continua falhando, porque ver não implica poder mudar. No `rors verify`, a etapa `authz` é aviso, e falha no CI (`CI` definida). Detalhes no [ADR 0025](decisoes/0025-policies-e-check-authz.md).
 
 ```text
 $ rors check authz
@@ -948,12 +991,13 @@ O `--json` traz:
 |-------|----------|
 | `tool` | `"check.authz"` |
 | `status` | `"ok"` ou `"failed"` |
-| `code` | `"RORS-SEC-020"`, só quando falha |
+| `code` | `"RORS-SEC-020"` (comandos) ou `"RORS-SEC-022"` (só leituras, com `reads_by_id = "deny"`), só quando falha |
 | `commands`, `authorized` | quantas actions de comando há e quantas aplicam `authorize!` |
 | `skipped`, `unchecked` | listas de `{name, method, path, file, line}`; os itens de `skipped` têm também `reason` |
 | `queries_not_checked` | quantas actions de leitura há (a falha não depende delas) |
 | `reads_scoped` | quantas leituras com `{id}` usam `Load<R, P>` |
-| `reads_unchecked` | lista das leituras com `{id}` sem `Load`, `authorize!` nem `skip_authz` (aviso) |
+| `reads_unchecked` | lista das leituras com `{id}` sem `Load`, `authorize!` nem `skip_authz` (aviso, ou falha com `deny`) |
+| `reads_by_id` | `"warn"` ou `"deny"`, o valor de `security.authz.reads_by_id` |
 | `sensitive` | lista das actions `#[action(.., sensitive)]`, comandos e leituras (informativo) |
 | `scope` | o que o check não confere (as demais leituras e as rotas de `.routes(..)`) |
 
@@ -1060,7 +1104,7 @@ O `rors server` roda o worker embutido com `jobs.worker_in_server` e o desliga c
 
 ### `rors generate dockerfile`
 
-Cria o `Dockerfile` e o `.dockerignore` do projeto ([ADR 0030](decisoes/0030-dockerfile-gerado.md)). Se um dos dois existe, nada é gravado. `--dry-run` mostra o que seria criado e `--json` devolve o mesmo formato dos geradores de dados.
+Cria o `Dockerfile` e o `.dockerignore` do projeto ([ADR 0030](decisoes/0030-dockerfile-gerado.md)). O `rors new` já os cria; o comando serve para projetos criados antes do [ADR 0445](decisoes/0445-docker-no-rors-new.md) ou com `--no-docker`. Se um dos dois existe, nada é gravado. O `.dockerignore` deixa de fora, entre outros, `.env`, as chaves, os bancos SQLite e a pasta `storage` dos arquivos enviados. `--dry-run` mostra o que seria criado e `--json` devolve o mesmo formato dos geradores de dados.
 
 ```text
 $ rors generate dockerfile
@@ -1107,12 +1151,12 @@ error while interpolating services.postgres.environment.POSTGRES_USER: required 
 ### `rors generate monitoring`
 
 Com `--prometheus`, cria as regras do Prometheus e os objetos do Prometheus Operator sobre as métricas do `/metrics` ([ADR 0217](decisoes/0217-generate-monitoring-prometheus.md)). Um arquivo que já existe impede a gravação de todos. `--dry-run` e `--json` funcionam como nos demais geradores.
-- **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
+- **`deploy/monitoring/prometheus/rules.yml`:** regras de gravação (taxa, fração de `5xx` e p50, p95 e p99 por rota modelo) e os alertas `RorsTargetDown`, `RorsHighErrorRate`, `RorsHighLatency`, `RorsJobsFailing`, `RorsWebhooksFailing` (mais de 5 falhas de webhooks enviados a um destino em 30 minutos, por motivo, [ADR 0428](decisoes/0428-painel-e-alerta-dos-webhooks-enviados.md)), `RorsCacheFailing` (mais de 5% das leituras do cache com `error` ou `timeout` por 10 minutos, [ADR 0481](decisoes/0481-painel-e-alerta-do-cache.md)), `RorsJobsQueueStuck`, `RorsDbPoolSaturated` e `RorsMetricsCollectorFailing`, com limites de partida.
 - **`deploy/monitoring/kubernetes/service-monitor.yaml`:** coleta o `/metrics` da porta `http` do Service `app.kubernetes.io/name: <app>`, com o token lido do Secret `<app>-metrics`, nunca escrito no arquivo.
 - **`deploy/monitoring/kubernetes/prometheus-rule.yaml`:** as mesmas regras, para o Prometheus Operator.
 
 Com `--grafana` ([ADR 0218](decisoes/0218-generate-monitoring-grafana.md)), o comando cria os dashboards do Grafana como código:
-- **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações e N+1), `jobs.json` (filas, falhas, duração e os eventos de domínio) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
+- **`deploy/monitoring/grafana/dashboards/`:** `overview.json` (taxa, `5xx` e latência por rota), `database.json` (pool, operações, N+1 e o cache: taxa de acerto e operações por resultado), `jobs.json` (filas, falhas, duração, os eventos de domínio e os webhooks enviados por destino e motivo) e `runtime.json` (processo e Tokio). Cada painel usa a fonte de dados da variável `datasource`, e o `uid` é `<app>-<dashboard>`.
 - **`deploy/monitoring/grafana/provisioning/dashboards.yaml`:** o provisionamento por arquivo, com edição pela interface desligada: o JSON do repositório é a fonte da verdade.
 - **`deploy/monitoring/grafana/kustomization.yaml`:** no Kubernetes, um `ConfigMap` por dashboard, gerado dos mesmos JSON, com o rótulo `grafana_dashboard: "1"` que o sidecar do Grafana carrega (`kubectl apply -k deploy/monitoring/grafana -n <namespace>`); o `slo.json` entra quando existe, e um `--slo` depois do `--grafana` avisa o que acrescentar ([ADR 0226](decisoes/0226-dashboards-como-configmap.md)).
 

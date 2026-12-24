@@ -70,4 +70,4 @@ Quem envia webhooks tenta de novo quando não recebe `2xx` a tempo, e a mesma en
 ## Fora deste incremento
 
 - O processamento num job, com o `200` imediato (o id e o job na mesma transação chegaram no [ADR 0366](0366-entrega-de-webhook-na-transacao.md)).
-- Os webhooks de saída.
+- Os webhooks de saída (chegou no [ADR 0426](0426-webhooks-enviados.md): o envio assinado com novas tentativas; endpoints por cliente e painel continuam planejados).

@@ -89,9 +89,18 @@ fn factory(names: &Names, fields: &[Field]) -> String {
         .collect();
     let params: String = refs.iter().map(|(column, ty)| format!(", {column}: {ty}")).collect();
     let args: String = refs.iter().map(|(column, _)| format!(", {column}")).collect();
+    // Com dono, a chave fica na pasta dele, a única que o `scaffold --owner` aceita (ADR 0459).
+    let owner = fields.iter().any(|f| f.column() == "user_id" && f.is_required_reference());
+    let field_value = |f: &Field| match &f.kind {
+        Kind::Attachment { prefix, accept } if owner && !f.nullable => {
+            let extension = accept.first().map_or("bin", |kind| kind.extension);
+            format!("format!(\"{prefix}/{{}}/{{n}}.{extension}\", user_id.get())")
+        }
+        _ => value(f),
+    };
     let values: String = fields
         .iter()
-        .map(|f| match value(f) {
+        .map(|f| match field_value(f) {
             // `category_id: category_id` vira `category_id` (`clippy::redundant_field_names`)
             v if v == f.column() => format!("        {v},\n"),
             v => format!("        {}: {v},\n", f.column()),
@@ -139,6 +148,14 @@ fn value(field: &Field) -> String {
         Kind::Date => "rors::record::Date::today()".to_owned(),
         Kind::DateTime => "rors::record::Timestamp::now()".to_owned(),
         Kind::Binary => "vec![1, 2, 3]".to_owned(),
+        // Um valor novo por linha: cabe num campo `:uniq`.
+        Kind::Uuid => "rors::record::Uuid::now_v7()".to_owned(),
+        // Uma chave válida e única por linha, com a extensão do primeiro tipo aceito; o arquivo
+        // em si não é criado.
+        Kind::Attachment { prefix, accept } => {
+            let extension = accept.first().map_or("bin", |kind| kind.extension);
+            format!("format!(\"{prefix}/{{n}}.{extension}\")")
+        }
         Kind::Json => "rors::record::Json(rors::serde_json::json!({ \"chave\": \"valor\" }))".to_owned(),
         Kind::References { .. } => field.column(),
         Kind::Enum { type_name, values } => {
@@ -151,5 +168,6 @@ fn value(field: &Field) -> String {
 fn uses_n(field: &Field) -> bool {
     !field.nullable
         && (field.kind == Kind::String
+            || matches!(field.kind, Kind::Attachment { .. })
             || (field.unique && matches!(field.kind, Kind::Integer | Kind::BigInt | Kind::Float)))
 }

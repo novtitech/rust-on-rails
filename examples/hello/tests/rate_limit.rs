@@ -270,7 +270,48 @@ async fn unknown_rate_limit_key_lists_token_among_the_options() {
     let err = hello::app().set("security.rate_limit.rules", vec![bad]).build().expect_err("chave desconhecida");
     let err = err.to_string();
     assert!(
-        err.contains("RORS-SEC-004") && err.contains("`ip`, `path`, `token`, `header:<nome>` ou `query:<nome>`"),
+        err.contains("RORS-SEC-004")
+            && err.contains("`ip`, `path`, `token`, `user`, `tenant`, `header:<nome>` ou `query:<nome>`"),
         "{err}"
     );
+}
+
+/// O cookie de sessão de quem fez login como `user` (o login fictício do `hello`).
+async fn session_of(app: &TestApp, user: &str) -> String {
+    let req = Request::post("/conta/login")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::json!({ "user": user }).to_string()))
+        .expect("requisição válida");
+    let res = app.request(req).await.assert_status(StatusCode::NO_CONTENT);
+    format!("__Host-rors_session={}", res.cookie("__Host-rors_session").expect("sessão"))
+}
+
+fn get_as(path: &str, cookie: Option<&str>) -> Request<Body> {
+    let mut req = Request::get(path);
+    if let Some(cookie) = cookie {
+        req = req.header("cookie", cookie);
+    }
+    req.body(Body::empty()).expect("requisição válida")
+}
+
+#[tokio::test]
+async fn a_rule_can_key_on_the_logged_in_user() {
+    let mut by_user = rule("por_usuario", "/products", "2/min");
+    if let Value::Table(t) = &mut by_user {
+        t.insert("key".into(), Value::Array(vec!["user".into()]));
+    }
+    let app = TestApp::new(hello::app().set("security.rate_limit.rules", vec![by_user]));
+    let ana = session_of(&app, "ana").await;
+    for _ in 0..2 {
+        app.request(get_as("/products", Some(&ana))).await.assert_status(StatusCode::OK);
+    }
+    let res = app.request(get_as("/products", Some(&ana))).await.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.problem_code().as_deref(), Some("RORS-SEC-005"));
+    assert_eq!(res.header("ratelimit-policy"), Some("\"por_usuario\";q=2;w=60"));
+    // Outro usuário tem a própria cota, e quem não fez login fica fora da regra.
+    let bia = session_of(&app, "bia").await;
+    app.request(get_as("/products", Some(&bia))).await.assert_status(StatusCode::OK);
+    for _ in 0..3 {
+        app.request(get_as("/products", None)).await.assert_status(StatusCode::OK);
+    }
 }

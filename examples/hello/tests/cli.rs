@@ -79,9 +79,11 @@ fn db_commands_migrate_report_and_roll_back() {
     assert_eq!(report["migrations"][9]["version"], 20261209120000_i64);
     assert_eq!(report["migrations"][10]["version"], 20261211120000_i64);
     assert_eq!(report["migrations"][11]["version"], 20261212090000_i64);
+    assert_eq!(report["migrations"][12]["version"], 20261224120000_i64);
 
-    let out = hello(&url, &["db", "rollback", "--steps", "12"]);
+    let out = hello(&url, &["db", "rollback", "--steps", "13"]);
     for id in [
+        "20261224120000_create_rors_cache",
         "20261212090000_add_job_tenant",
         "20261211120000_create_rors_audits",
         "20261209120000_create_rors_idempotency",
@@ -255,6 +257,7 @@ fn check_authz_lists_command_actions_without_authorization() {
     reads.sort_unstable();
     assert_eq!(reads, ["categories.children", "categories.show", "products.show"], "{report}");
     assert_eq!(report["reads_scoped"], 0);
+    assert_eq!(report["reads_by_id"], "warn", "padrão (ADR 0416)");
     // as actions `sensitive`, para a revisão do que vai para a auditoria (ADR 0384)
     let sensitive: Vec<&str> =
         report["sensitive"].as_array().expect("lista").iter().filter_map(|r| r["name"].as_str()).collect();
@@ -268,6 +271,23 @@ fn check_authz_lists_command_actions_without_authorization() {
     assert!(out.contains("formulário de contato") && out.contains("leitura"), "{out}");
     assert!(out.contains("⚠ 3 leitura(s) por `{id}`") && out.contains("GET /products/{id}  products.show"), "{out}");
     assert!(out.contains("Sensíveis") && out.contains("DELETE /products/{id}  products.delete"), "{out}");
+    assert!(out.contains("`security.authz.reads_by_id = \"deny\"`"), "o aviso diz como falhar: {out}");
+    assert!(!err.contains("RORS-SEC-022"), "{err}");
+
+    // `security.authz.reads_by_id = "deny"` (ADR 0416): as leituras também falham, listadas no stderr
+    let deny = [("RORS__SECURITY__AUTHZ__READS_BY_ID", "deny")];
+    let json = hello_with(&url, &deny, &["check", "authz", "--json"]);
+    let report: Value = serde_json::from_str(&stdout(&json)).expect("JSON");
+    assert_eq!((report["reads_by_id"].as_str(), report["code"].as_str()), (Some("deny"), Some("RORS-SEC-020")));
+    let text = hello_with(&url, &deny, &["check", "authz"]);
+    assert!(!text.status.success());
+    let err = stderr(&text);
+    assert!(err.contains("[RORS-SEC-020]"), "os comandos continuam: {err}");
+    assert!(
+        err.contains("✗ [RORS-SEC-022] 3 leitura(s) por `{id}`") && err.contains("GET /products/{id}  products.show"),
+        "{err}"
+    );
+    assert!(!stdout(&text).contains("⚠ 3 leitura(s)"), "não repete como aviso: {}", stdout(&text));
 }
 
 #[test]
@@ -404,7 +424,7 @@ fn db_setup_creates_migrates_and_seeds_and_is_idempotent() {
     assert!(out.status.success(), "{}", stderr(&out));
     let report = json(&out);
     assert_eq!(report["command"], "setup");
-    assert_eq!(steps(&report), ["create=true", "migrate=12", "seed=true"], "{report}");
+    assert_eq!(steps(&report), ["create=true", "migrate=13", "seed=true"], "{report}");
     assert!(file.is_file(), "o arquivo do banco foi criado");
 
     let out = hello(&url, &["db", "setup", "--json"]);
@@ -496,13 +516,13 @@ fn db_lifecycle_on_postgres() {
 
     let out = hello(&url, &["db", "setup", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(steps(&json(&out)), ["create=true", "migrate=12", "seed=true"]);
+    assert_eq!(steps(&json(&out)), ["create=true", "migrate=13", "seed=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "create", "--json"]))), ["create=false"]);
     assert_eq!(categories(&url), ["jogos", "livros", "musica"]);
 
     let out = hello(&url, &["db", "reset", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(steps(&json(&out)), ["drop=true", "create=true", "migrate=12", "seed=true"]);
+    assert_eq!(steps(&json(&out)), ["drop=true", "create=true", "migrate=13", "seed=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=true"]);
     assert_eq!(steps(&json(&hello(&url, &["db", "drop", "--json"]))), ["drop=false"]);
 }
@@ -934,4 +954,114 @@ fn jobs_failed_retry_and_discard_take_a_tenant() {
     let out = hello(&url, &["jobs", "discard"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("ou `--tenant <id>`"), "{}", stderr(&out));
+}
+
+/// ADR 0466: `health` confere a instância desta máquina pelo `/ready`, sem curl na imagem, e só
+/// sai com 0 quando ela está pronta.
+#[test]
+fn health_reports_whether_the_instance_on_this_machine_is_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let health = || hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health"]);
+
+    let out = health();
+    assert!(!out.status.success(), "sem servidor no ar: {}", stdout(&out));
+    assert!(stderr(&out).contains("não respondeu"), "{}", stderr(&out));
+    // Só a configuração é lida: um banco que o boot recusaria não impede a sonda.
+    let out =
+        hello_with("mysql://ninguem@127.0.0.1/loja", &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health"]);
+    assert!(stderr(&out).contains("não respondeu"), "o `health` não sobe o app: {}", stderr(&out));
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut server = cmd
+        .env("RORS__DATABASE__URL", &url)
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__SERVER__PORT", &port)
+        .args(["--env", "test", "serve"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).is_err() {
+        assert!(server.try_wait().unwrap().is_none(), "o serve encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o serve não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // No ar, mas com migrations pendentes: o `/ready` responde 503, e o `--live` (ADR 0478), 200.
+    let out = health();
+    let pending = (!out.status.success(), stderr(&out));
+    let live = hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health", "--live"]);
+    let misplaced = hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "routes", "--live"]);
+    // Migrado, fica pronto (o `/ready` guarda o resultado por 1 s).
+    let migrated = hello(&url, &["db", "migrate"]).status.success();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let ready = loop {
+        let out = health();
+        if out.status.success() || std::time::Instant::now() > deadline {
+            break out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(pending.0 && pending.1.contains("não está pronta") && pending.1.contains("503"), "{}", pending.1);
+    assert!(migrated, "db migrate");
+    assert!(ready.status.success(), "{}", stderr(&ready));
+    assert!(stdout(&ready).contains("✔ pronta"), "{}", stdout(&ready));
+    assert!(live.status.success(), "o processo responde mesmo sem as migrations: {}", stderr(&live));
+    assert!(stdout(&live).contains("✔ no ar (GET /up → 200)"), "{}", stdout(&live));
+    assert!(!misplaced.status.success(), "o `--live` fora do `health` é recusado");
+    assert!(stderr(&misplaced).contains("`--live` só vale em `health`"), "{}", stderr(&misplaced));
+}
+
+#[test]
+fn boot_warnings_reach_the_process_log() {
+    // O aviso sai no `build`, antes do servidor: o log do processo precisa estar ligado antes.
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut server = cmd
+        .env("RORS__DATABASE__URL", sqlite_url(dir.path()))
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__SERVER__PORT", port.to_string())
+        .env("RORS__LOG__FORMAT", "json")
+        .env("RORS__SECURITY__ALLOW_INSECURE__CSRF", "motivo vindo do ambiente")
+        .args(["--env", "test", "serve"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(server.try_wait().unwrap().is_none(), "o serve encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o serve não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = server.kill();
+    let out = server.wait_with_output().unwrap();
+    let log = format!("{}{}", stdout(&out), stderr(&out));
+    let line = log
+        .lines()
+        .find(|l| l.contains("RORS__SECURITY__ALLOW_INSECURE__CSRF"))
+        .unwrap_or_else(|| panic!("o aviso do boot (`RORS-SEC-003`) não chegou ao log:\n{log}"));
+    assert!(line.contains("RORS-SEC-003") && line.contains("foi ignorado"), "{line}");
+    // Ligar o log antes lê a configuração sem consumir o `--env`: o app sobe no ambiente pedido.
+    assert!(log.contains("RoRs") && log.contains("· hello · test"), "{log}");
+    assert!(
+        line.contains("\"role\":\"serve\"") && line.contains("\"service\":\"hello\""),
+        "com os campos do processo: {line}"
+    );
 }

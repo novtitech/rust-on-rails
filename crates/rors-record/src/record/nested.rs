@@ -147,16 +147,14 @@ pub(crate) async fn create_nested<'e, C: WritesNested>(
         #[cfg(feature = "sqlite")]
         Conn::SqlitePool(pool) => {
             let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
-            let out = write_all::<C>(params, nested, Conn::Sqlite(&mut tx)).await?;
-            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
-            Ok(out)
+            let result = write_all::<C>(params, nested, Conn::Sqlite(&mut tx)).await;
+            crate::record::audit::finish_tx(tx, result).await
         }
         #[cfg(feature = "postgres")]
         Conn::PgPool(pool) => {
             let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
-            let out = write_all::<C>(params, nested, Conn::Postgres(&mut tx)).await?;
-            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
-            Ok(out)
+            let result = write_all::<C>(params, nested, Conn::Postgres(&mut tx)).await;
+            crate::record::audit::finish_tx(tx, result).await
         }
         conn => write_all::<C>(params, nested, conn).await,
     }
@@ -176,16 +174,14 @@ pub(crate) async fn update_nested<'e, C: WritesNested>(
         #[cfg(feature = "sqlite")]
         Conn::SqlitePool(pool) => {
             let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
-            let out = replace_all::<C>(id, params, nested, Conn::Sqlite(&mut tx)).await?;
-            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
-            Ok(out)
+            let result = replace_all::<C>(id, params, nested, Conn::Sqlite(&mut tx)).await;
+            crate::record::audit::finish_tx(tx, result).await
         }
         #[cfg(feature = "postgres")]
         Conn::PgPool(pool) => {
             let mut tx = pool.begin().await.map_err(|e| DbError::driver("início da transação", e))?;
-            let out = replace_all::<C>(id, params, nested, Conn::Postgres(&mut tx)).await?;
-            tx.commit().await.map_err(|e| DbError::driver("confirmação da transação", e))?;
-            Ok(out)
+            let result = replace_all::<C>(id, params, nested, Conn::Postgres(&mut tx)).await;
+            crate::record::audit::finish_tx(tx, result).await
         }
         conn => replace_all::<C>(id, params, nested, conn).await,
     }

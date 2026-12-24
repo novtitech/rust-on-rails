@@ -156,7 +156,7 @@ fn raise_agents(
 
 /// `text` formatado pelo rustfmt pela entrada padrão, que não segue os `mod` do arquivo, com o
 /// `rustfmt.toml` do projeto. `None` sem o rustfmt ou com erro de sintaxe.
-fn rustfmt(root: &Path, text: &str) -> Option<String> {
+pub(super) fn rustfmt(root: &Path, text: &str) -> Option<String> {
     let mut child = Command::new("rustfmt")
         .args(["--edition", &crate::project_edition(root)])
         .current_dir(root)

@@ -60,7 +60,7 @@ pub fn dockerfile(root: &Path) -> Result<DockerPlan> {
 
 /// Imagens do `deploy/docker-compose.yml`, com a versão fixada (ADR 0147).
 const COMPOSE_POSTGRES_IMAGE: &str = "postgres:17-alpine";
-const COMPOSE_MAILPIT_IMAGE: &str = "axllent/mailpit:v1.34";
+pub(crate) const COMPOSE_MAILPIT_IMAGE: &str = "axllent/mailpit:v1.34";
 
 /// Cabeçalho do `deploy/docker-compose.yml`.
 const COMPOSE_HEAD: &str =
@@ -114,6 +114,20 @@ const COMPOSE_MAILPIT: &str = "  mailpit:
       - \"127.0.0.1:1025:1025\"   # SMTP
       - \"127.0.0.1:8025:8025\"   # interface web
 ";
+
+/// Os arquivos de contêiner de um projeto recém-criado pelo `rors new` (ADR 0445): o
+/// `Dockerfile` e o `.dockerignore` sempre, e o `deploy/docker-compose.yml` quando o
+/// desenvolvimento usa um PostgreSQL local. Devolve o que gravou e os avisos do `Dockerfile`,
+/// menos o da falta do `Cargo.lock`, que o primeiro `cargo build` cria.
+pub fn new_project_files(root: &Path) -> Result<(Vec<crate::generate::Change>, Vec<String>)> {
+    let DockerPlan { plan, warnings } = dockerfile(root)?;
+    let mut changes = plan.apply(root, false)?;
+    if dev_postgres_database(root)?.is_some() {
+        changes.extend(compose(root)?.apply(root, false)?);
+    }
+    let warnings = warnings.into_iter().filter(|w| !w.starts_with("sem Cargo.lock")).collect();
+    Ok((changes, warnings))
+}
 
 /// `rors generate compose`: `deploy/docker-compose.yml` de desenvolvimento, sem sobrescrever
 /// (ADR 0147). Tem o Mailpit sempre e o PostgreSQL quando `config/development.toml` aponta para

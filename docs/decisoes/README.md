@@ -403,4 +403,86 @@ Decisões de arquitetura e de design do Rust on Rails, uma por arquivo, numerada
 | [0398](0398-jobs-failed-tenant.md) | `jobs failed --tenant N` na CLI do app | Proposta |
 | [0399](0399-jobs-retry-tenant.md) | `jobs retry --tenant N` na CLI do app | Proposta |
 | [0400](0400-jobs-status-tenant.md) | `jobs status --tenant N` na CLI do app | Proposta |
+| [0401](0401-painel-de-jobs-por-tenant.md) | Seção de jobs do painel `/_rors` filtrada por tenant | Proposta |
+| [0402](0402-etapa-tenant-no-verify.md) | `rors check tenant` e a etapa `tenant` no `rors verify` | Proposta |
+| [0403](0403-tenant-pelo-subdominio.md) | `rors::tenant_subdomain`: o tenant pelo subdomínio de `app.url` | Proposta |
+| [0404](0404-generate-tenant.md) | `rors generate tenant`: organizações, membros e o tenant pelo subdomínio | Proposta |
+| [0405](0405-model-com-tenant.md) | `rors generate model --tenant`: o Record de uma organização | Proposta |
+| [0406](0406-compressao-por-action.md) | `#[action(.., compress = false)]`: a action que não quer gzip | Proposta |
+| [0407](0407-vinculos-many-to-many-no-tenant.md) | `link` e `unlink` da `many_to_many` no escopo do tenant | Proposta |
+| [0408](0408-descompressao-do-corpo-da-requisicao.md) | Descompressão do corpo da requisição (`web.request_decompression`) | Proposta |
+| [0409](0409-descompressao-por-action.md) | `#[action(.., decompress = true\|false)]`: a descompressão de uma action só | Proposta |
+| [0410](0410-requisicoes-do-painel-por-tenant.md) | Requisições recentes do painel por tenant | Proposta |
+| [0411](0411-resource-com-tenant.md) | `rors generate resource --tenant`: as actions JSON de uma organização | Proposta |
+| [0412](0412-contract-aceito-pela-marca.md) | O `drop_column` de uma `deprecated_column` é o contract aceito | Proposta |
+| [0413](0413-generate-rename-column.md) | `rors generate rename_column`: as fases "expand" e "migrate" de uma renomeação | Proposta |
+| [0414](0414-rename-column-no-mcp.md) | `rename_column` no MCP e no `AGENTS.md` gerado | Proposta |
+| [0415](0415-fase-switch-do-rename-column.md) | A fase "switch" do `rename_column`: o campo novo e o `dual_write` invertido | Proposta |
+| [0416](0416-leituras-por-id-negadas-no-check-authz.md) | `security.authz.reads_by_id`: as leituras por `{id}` sem decisão podem falhar o `check authz` | Proposta |
+| [0417](0417-uuid-como-campo-de-record.md) | `Uuid` como tipo de campo dos Records | Proposta |
+| [0418](0418-tipo-uuid-nos-geradores.md) | O tipo `uuid` nos geradores de dados | Proposta |
+| [0419](0419-rate-limit-por-tenant.md) | Chave `tenant` no limite de requisições, conferida na camada `Tenant` | Proposta |
+| [0420](0420-lint-de-set-not-null.md) | Lint do `SET NOT NULL` escrito à mão (`Lint::SetNotNull`) | Proposta |
+| [0421](0421-lint-de-alter-column-type.md) | Lint da troca de tipo de coluna escrita à mão (`Lint::AlterColumnType`) | Proposta |
+| [0422](0422-rate-limit-por-usuario.md) | Chave `user` no limite de requisições, conferida na camada `Session` | Proposta |
+| [0423](0423-logs-do-painel-por-tenant.md) | Logs do painel por tenant: o campo `tenant` nas linhas, `?tenant=` e o `tenant` do `logs_tail` | Proposta |
+| [0424](0424-tenant-no-log-json.md) | O `tenant` na raiz de cada linha do log JSON | Proposta |
+| [0425](0425-lint-de-add-column-que-reescreve.md) | Lint do `ADD COLUMN` escrito à mão que reescreve a tabela (`Lint::AddColumnRewrite`) | Proposta |
+| [0426](0426-webhooks-enviados.md) | Webhooks enviados: `POST` assinado por job, com proteção contra SSRF (`rors-webhooks`) | Proposta |
+| [0427](0427-metricas-dos-webhooks-enviados.md) | Métricas dos webhooks enviados: entregas e falhas por destino e motivo no `/metrics` | Proposta |
+| [0428](0428-painel-e-alerta-dos-webhooks-enviados.md) | Painel e alerta dos webhooks enviados no `rors generate monitoring` | Proposta |
+| [0429](0429-auditoria-de-destino-aberto-a-redes-privadas.md) | Auditoria no boot do destino de webhook aberto a redes privadas (`RORS-HOOK-005`) | Proposta |
+| [0430](0430-check-security-lista-destino-aberto.md) | `rors check security` lista o destino de webhook aberto a redes privadas | Proposta |
+| [0431](0431-armazenamento-de-arquivos.md) | `rors-storage`: arquivos por chave validada, serviços `disk` e `memory` | Proposta |
+| [0432](0432-limpeza-das-sobras-do-storage.md) | O boot do `disk` limpa as sobras antigas de `.rors-tmp/` | Proposta |
+| [0433](0433-gravacao-em-streaming-no-storage.md) | `Storage::put_stream`: gravação em *streaming* com limite por pedaço | Proposta |
+| [0434](0434-leitura-em-streaming-e-download-do-storage.md) | Leitura em *streaming* e download de arquivos do storage | Proposta |
+| [0435](0435-last-modified-no-download-do-storage.md) | `Last-Modified` no download do storage | Proposta |
+| [0436](0436-pedidos-parciais-no-download-do-storage.md) | Pedidos parciais (`Range`, `206`, `416`) no download do storage | Proposta |
+| [0437](0437-tipo-attachment-nos-geradores.md) | Tipo de campo `attachment` nos geradores | Proposta |
+| [0438](0438-upload-multipart.md) | Upload multipart (`Multipart`, `Part`, `Storage::put_upload`) | Proposta |
+| [0439](0439-chave-do-attachment-presa-ao-campo.md) | Chave do `attachment` presa ao prefixo `<tabela>/<campo>/` (`StorageKey::check_in`) | Proposta |
+| [0440](0440-upload-no-scaffold.md) | Upload e download de `attachment` no `scaffold` (`uploadFile`, extensão na chave do upload) | Proposta |
+| [0441](0441-arquivo-unico-e-descartado.md) | Coluna do `attachment` única e arquivo descartado ao sair do registro (`Storage::discard`) | Proposta |
+| [0442](0442-assinatura-sigv4-propria.md) | Assinatura SigV4 própria (`hmac` e `sha2`) como base do serviço `s3` | Proposta |
+| [0443](0443-servico-s3.md) | Serviço `s3` no `rors-storage` (`[storage.s3]`, AWS S3, R2, MinIO, Tigris) | Proposta |
+| [0444](0444-leitura-do-s3-em-streaming.md) | Leitura do `s3` em *streaming*, com o `Range` pedido ao bucket e `If-Match` | Proposta |
+| [0445](0445-docker-no-rors-new.md) | `rors new` cria o `Dockerfile`, o `.dockerignore` e, com PostgreSQL, o compose (`--no-docker` desliga) | Proposta |
+| [0446](0446-atalhos-api-e-microservice.md) | Atalhos `--api` e `--microservice` e o preset `microservice` (API com a fila de jobs) | Proposta |
+| [0447](0447-layouts-por-pasta.md) | Layouts por pasta de páginas (`pages/<pasta>/layout.tsx`, `rors generate layout`), só visuais | Proposta |
+| [0448](0448-envio-em-partes-do-s3.md) | Envio em partes no serviço `s3` (`storage.s3.part_size`), cancelado na falha e no abandono | Proposta |
+| [0449](0449-urls-pre-assinadas-do-s3.md) | URLs pré-assinadas para download do `s3` (`presigned_download`, prazo de 1 s a 7 dias, `RORS-STOR-007`) | Proposta |
+| [0450](0450-download-pre-assinado-no-scaffold.md) | O download do `scaffold` redireciona para uma URL pré-assinada de 5 minutos no `s3`; `Response` no `prelude` | Proposta |
+| [0451](0451-transacao-com-rollback-esperado.md) | `Db::transaction(async \|tx\| …)` e o rollback esperado no erro das transações do framework | Proposta |
+| [0452](0452-isolamento-e-savepoints.md) | `Isolation`, `begin_with`/`transaction_with` e `Tx::savepoint` em bloco, com `ROLLBACK TO` esperado | Proposta |
+| [0453](0453-envio-direto-ao-bucket.md) | Envio direto ao bucket do `s3` (`presigned_upload` com tamanho, tipo e escrita única assinados, `confirm_upload`) | Proposta |
+| [0454](0454-envio-direto-no-scaffold.md) | Envio direto ao bucket no `scaffold` e no `uploadFile` (`start_direct_upload`, `finish_direct_upload`, `upload.ts` trocado enquanto intacto) | Proposta |
+| [0455](0455-repeticao-da-transacao-em-conflito.md) | Repetição da transação desfeita por conflito (`RORS-DB-047` com `409`, `transaction_with_retry`, `ErrorCode`) | Proposta |
+| [0456](0456-tipo-do-arquivo-pelo-conteudo.md) | Tipo do arquivo pelo conteúdo no upload (`FileKind`, `put_upload_as` com `415`, `Upload::kind`) | Proposta |
+| [0457](0457-tipo-do-arquivo-no-envio-direto.md) | Tipo do arquivo no envio direto ao bucket (`start_direct_upload_as` pela extensão, `finish_direct_upload_as` pelos primeiros bytes antes da cópia) | Proposta |
+| [0458](0458-tipos-aceitos-no-attachment.md) | Tipos aceitos no campo `attachment` dos geradores (`foto:attachment{png,jpeg}`, constante nas três actions de upload do `scaffold`, `accept` no formulário) | Proposta |
+| [0459](0459-upload-no-scaffold-com-dono.md) | Upload no `scaffold` com dono (pasta do usuário no caminho da chave, `<tabela>_files_of` no cadastro e na alteração, download só do dono) | Proposta |
+| [0460](0460-listagem-por-prefixo-no-storage.md) | Listagem por prefixo no storage (`Storage::list` paginada por cursor, `ListObjectsV2` no `s3`, sem seguir links no `disk`) | Proposta |
+| [0461](0461-limpeza-dos-uploads-orfaos.md) | Limpeza dos uploads órfãos no `scaffold` (job diário `DiscardOrphan<Record>Files`, arquivos com mais de um dia que nenhum registro aponta) | Proposta |
+| [0462](0462-cache-em-memoria.md) | Cache de valores em memória (`rors-cache`: `.cache()`, `ctx.cache()`, `fetch` com prazo, serviços `memory` e `null`) | Proposta |
+| [0463](0463-cache-no-banco.md) | Cache no banco (`cache.store = "database"`, tabela `rors_cache` compartilhada entre as instâncias, `fetch` que não falha com o banco fora do ar) | Proposta |
+| [0464](0464-fetch-com-calculo-unico.md) | `fetch` com cálculo único (as chamadas simultâneas da mesma chave esperam a primeira; `cache.single_flight`) | Proposta |
+| [0465](0465-teste-do-s3-num-bucket-real.md) | Teste do `s3` num bucket real (`RORS_TEST_S3_*`, o mesmo roteiro no bucket falso e no real, como o SeaweedFS no Coolify) | Proposta |
+| [0466](0466-comando-health.md) | `<app> health`: o healthcheck de um contêiner sem `curl` (`GET web.ready_path` na instância local, sem subir o app) | Proposta |
+| [0467](0467-deploy-coolify.md) | `rors deploy coolify --eject compose` (Docker Compose padrão para o Coolify: migrate, web com `health`, worker e PostgreSQL opcional) | Proposta |
+| [0468](0468-s3-http-na-rede-interna.md) | O serviço `s3` por HTTP na rede interna (`storage.s3.allow_insecure_http`, só para nome sem ponto, `localhost` ou IP privado) | Proposta |
+| [0469](0469-smtp-sem-tls-na-rede-interna.md) | SMTP sem TLS na rede interna (`mailer.smtp.allow_insecure_plaintext`, sem senha) e a regra comum `rors_core::net::is_internal_host` | Proposta |
+| [0470](0470-email-no-compose-do-coolify.md) | E-mail no compose do Coolify (SMTP obrigatório com `.mailer()`, `--with-mailpit` com a interface protegida por senha) | Proposta |
+| [0471](0471-proxies-confiaveis-no-compose-do-coolify.md) | Proxies confiáveis no compose do Coolify (o `web` confia no `X-Forwarded-For` das redes privadas) | Proposta |
+| [0472](0472-endpoint-publico-das-urls-assinadas.md) | Endpoint público das URLs assinadas do S3 (`storage.s3.public_endpoint`, assinadas para o host que o navegador usa) | Proposta |
+| [0473](0473-sqlite-em-wal.md) | SQLite em arquivo no modo WAL por padrão (`database.sqlite_journal_mode`) | Proposta |
+| [0474](0474-seaweedfs-no-compose-do-coolify.md) | SeaweedFS no compose do Coolify (`rors deploy coolify --with-seaweedfs`, bucket privado criado por um serviço que termina) | Proposta |
+| [0475](0475-ca-propria-do-s3.md) | CA própria no S3 (`storage.s3.ca_file`, que substitui as raízes públicas) | Proposta |
+| [0476](0476-ca-propria-do-smtp.md) | CA própria no SMTP (`mailer.smtp.ca_file`, que substitui as raízes públicas) | Proposta |
+| [0477](0477-cache-separado-por-tenant.md) | Cache separado por tenant (a chave ganha `tenant:<id>:` dentro do escopo; prefixo reservado; `cache.scope_by_tenant`) | Proposta |
+| [0478](0478-health-live.md) | `health --live` (a sonda de liveness pelo binário, no `web.health_path`; `--live` só no `health`) | Proposta |
+| [0479](0479-prazo-do-cache.md) | Prazo das operações do cache (`cache.timeout`, padrão `1s`; o `fetch` calcula sem esperar o banco travado) | Proposta |
+| [0480](0480-metricas-do-cache.md) | Métricas do cache no `/metrics` (`rors_cache_reads_total` e `rors_cache_writes_total` por resultado; a chave nunca vira rótulo) | Proposta |
+| [0481](0481-painel-e-alerta-do-cache.md) | Painel e alerta do cache no `rors g monitoring` (taxa de acerto e operações no `database.json`; `RorsCacheFailing` por fração de falhas) | Proposta |
+| [0482](0482-porta-e-credenciais-do-smtp-no-compose.md) | Porta e credenciais do SMTP no compose do Coolify (variáveis opcionais quando a configuração não as tem; vazias, sem autenticação) | Proposta |
 | [0017](0017-frontend-no-rors-new.md) | Frontend no `rors new` (M4.6): `web/` com React, Vite, Tailwind e `@inertiajs/react` no preset `fullstack`, etapas `contracts` e `web` no `rors verify` e a skill `rors-page` | Proposta |

@@ -31,14 +31,14 @@ pub struct JobPlan {
     pub warnings: Vec<String>,
 }
 
-const HEADER: &str = r"//! Jobs da fatia (gerados por `rors generate job`). O worker (`<app> worker`, ou o `serve` em
+pub(super) const HEADER: &str = r"//! Jobs da fatia (gerados por `rors generate job`). O worker (`<app> worker`, ou o `serve` em
 //! desenvolvimento) executa os jobs enfileirados; veja docs/03 e o ADR 0022.
 
 use rors::prelude::*;
 use serde::{Deserialize, Serialize};
 ";
 
-const IMPORTS: [&str; 2] = ["use rors::prelude::*;", "use serde::{Deserialize, Serialize};"];
+pub(super) const IMPORTS: [&str; 2] = ["use rors::prelude::*;", "use serde::{Deserialize, Serialize};"];
 
 /// Planeja o job `opts.name` na fatia existente `opts.slice`.
 ///
@@ -86,10 +86,35 @@ pub fn job(root: &Path, opts: &JobOpts<'_>, now: u64) -> Result<JobPlan> {
     plan.create(root, &format!("tests/job_{}.rs", opts.name.to_snake_case()), test_code(opts))?;
 
     let mut warnings = Vec::new();
-    if !existing_migrations(root)?.iter().any(|(_, label)| label == "create_rors_jobs") {
-        let doc = "Fila dos jobs em segundo plano (gerada por `rors generate job`).";
-        plan_migration(&mut plan, root, "create_rors_jobs", JOBS_MIGRATION, doc, now)?;
+    if plan_job_queue(&mut plan, root, now, "rors generate job")? {
         warnings.push("a fila precisa da tabela `rors_jobs`: rode `rors db migrate`".to_owned());
+    }
+    warnings.push(
+        "em produção, rode o worker (`<app> worker`): o `serve` só executa jobs com `jobs.worker_in_server`".to_owned(),
+    );
+    Ok(JobPlan { plan, warnings })
+}
+
+/// A fila de jobs ligada num projeto com banco, sem job nenhum: a migration `create_rors_jobs`
+/// e `.jobs()` no `src/lib.rs`. É o que o preset `microservice` do `rors new` traz (ADR 0446).
+///
+/// # Errors
+///
+/// Projeto sem banco ou `src/lib.rs` sem o `App::builder()`.
+pub fn job_queue(root: &Path, now: u64) -> Result<Plan> {
+    require_database(root)?;
+    let mut plan = Plan::default();
+    plan_job_queue(&mut plan, root, now, "rors new --preset microservice")?;
+    Ok(plan)
+}
+
+/// Planeja a migration da fila, se falta, e `.jobs()` no `src/lib.rs`. Devolve se a migration
+/// entrou no plano.
+pub(super) fn plan_job_queue(plan: &mut Plan, root: &Path, now: u64, by: &str) -> Result<bool> {
+    let missing = !existing_migrations(root)?.iter().any(|(_, label)| label == "create_rors_jobs");
+    if missing {
+        let doc = format!("Fila dos jobs em segundo plano (gerada por `{by}`).");
+        plan_migration(plan, root, "create_rors_jobs", JOBS_MIGRATION, &doc, now)?;
     }
     let lib = plan.current(root, LIB_RS)?.unwrap_or_default();
     if let Some(updated) =
@@ -97,10 +122,7 @@ pub fn job(root: &Path, opts: &JobOpts<'_>, now: u64) -> Result<JobPlan> {
     {
         plan.put(root, LIB_RS, updated);
     }
-    warnings.push(
-        "em produção, rode o worker (`<app> worker`): o `serve` só executa jobs com `jobs.worker_in_server`".to_owned(),
-    );
-    Ok(JobPlan { plan, warnings })
+    Ok(missing)
 }
 
 fn job_code(opts: &JobOpts<'_>, queue: &str) -> String {

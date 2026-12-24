@@ -128,15 +128,23 @@ pub(crate) fn web_block(root: &Path) -> String {
         tsx_names(&web.join("pages"), "", 0, &mut pages);
         tsx_names(&web.join("components"), "", 0, &mut components);
     }
+    // `pages/<pasta>/layout.tsx` não é página: é o layout da pasta (ADR 0447).
+    let (layouts, pages): (Vec<String>, Vec<String>) =
+        pages.into_iter().partition(|p| p == "layout" || p.ends_with("/layout"));
+    let layouts: Vec<String> =
+        layouts.into_iter().filter_map(|l| l.strip_suffix("/layout").map(str::to_owned)).collect();
     format!(
         "{WEB_BEGIN}\n<!-- Gerado de web/src por `rors ai sync`: não edite este bloco. -->\n\
          # Frontend (`web/`)\n\n\
          - **Páginas** (`web/src/pages/`, uma por `Page::new(\"Nome\", props)`): {}\n\
+         - **Layouts por pasta** (`web/src/pages/<pasta>/layout.tsx`, dentro do `AppLayout`; só visuais, o acesso \
+         é decidido pela action): {}\n\
          - **Componentes** (`web/src/components/`): {}\n\
          - **Tipos gerados** (não edite): `web/src/generated/contracts.ts`, `routes.ts` e `i18n.ts`; \
          atualize com `rors contracts`.\n\
          - **Formulários e app:** `useForm` e `createBridgeApp` de `@rors/react` (`web/src/rors/`).\n{WEB_END}\n",
         listed(&pages, "nenhuma ainda"),
+        listed(&layouts, "nenhum ainda"),
         listed(&components, "nenhum ainda"),
     )
 }
@@ -354,10 +362,13 @@ mod tests {
         write(root, "web/package.json", "{}");
         write(root, "web/src/pages/Home.tsx", "");
         write(root, "web/src/pages/accounts/SignIn.tsx", "");
+        write(root, "web/src/pages/accounts/layout.tsx", "");
         let (first, _) = sync(root).unwrap();
         assert_eq!((first[0].path.as_str(), first[0].action), ("web/AGENTS.md", "create"));
         let text = std::fs::read_to_string(root.join("web/AGENTS.md")).unwrap();
         assert!(text.contains("`Home`, `accounts/SignIn`") && text.contains("nenhum ainda"), "{text}");
+        assert!(!text.contains("`accounts/layout`"), "o layout da pasta não é página: {text}");
+        assert!(text.contains("só visuais, o acesso é decidido pela action): `accounts`"), "{text}");
         assert!(text.contains("## Design system do time"), "{text}");
 
         write(root, "web/src/components/Button.tsx", "");

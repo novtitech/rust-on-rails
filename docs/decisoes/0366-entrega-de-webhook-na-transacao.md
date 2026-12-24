@@ -53,4 +53,4 @@ O `hook.first_delivery(&id)` (ADR 0362) grava o id do evento antes de a action p
 ## Fora deste incremento
 
 - O `#[webhook(provider = ..)]` com os formatos de assinatura de provedores conhecidos.
-- Os webhooks de saída.
+- Os webhooks de saída (chegou no [ADR 0426](0426-webhooks-enviados.md): o envio assinado com novas tentativas; endpoints por cliente e painel continuam planejados).

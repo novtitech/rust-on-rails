@@ -126,6 +126,13 @@ where
     }
 }
 
+/// O código da resposta: `RORS-DB-047` num conflito de serialização que chegou pelo `?`.
+impl rors_core::ErrorCode for AppError {
+    fn error_code(&self) -> Option<&'static str> {
+        Some(self.code)
+    }
+}
+
 impl fmt::Debug for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppError")

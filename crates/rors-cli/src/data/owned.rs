@@ -211,6 +211,22 @@ pub(super) fn actions(names: &Names, fields: &[Field], refs: &[Reference], funct
     let checks = reference_checks(refs);
     // Sem referência a dado de outro usuário, o cadastro não decide acesso: o dono é quem está logado.
     let create_attr = if checks.is_empty() { ", skip_authz = \"o dono é o usuário logado\"" } else { "" };
+    // Com `attachment`, as chaves precisam ser da pasta do dono, e o arquivo que sai do registro é
+    // descartado depois da gravação (ADR 0459, ADR 0441).
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let own_files = format!("{table}_files_of");
+    let discard = format!("discard_replaced_{table}_files");
+    let (files_fn, create_files, update_files, after_update, delete_body) = if files {
+        (
+            files_check(names, fields),
+            format!("    {own_files}(user.id, &input)?;\n"),
+            format!("\n    {own_files}(owner, &input)?;\n    let before = {var}.clone();"),
+            format!("\n    {discard}(&ctx, &before, Some(&{var})).await;"),
+            format!("{var}.clone().delete(&db).await?;\n    {discard}(&ctx, &{var}, None).await;"),
+        )
+    } else {
+        (String::new(), String::new(), String::new(), String::new(), format!("{var}.delete(&db).await?;"))
+    };
     format!(
         r#"/// `?page=` (a partir de 1) e `?per_page=` (padrão 20) da lista.
 #[derive(Debug, Deserialize)]
@@ -236,7 +252,7 @@ pub struct {props} {{
 #[derive(Debug, Serialize, Contract)]
 pub struct {new} {{}}
 
-{input}
+{input}{files_fn}
 /// Os `{record}` do usuário logado, paginados (`web/src/pages/{table}/Index.tsx`).
 #[action(GET "/{path}", name = "{table}.index")]
 pub async fn {list}(ctx: Ctx, session: Session, Query(params): Query<{page}>) -> Result<Page> {{
@@ -261,7 +277,7 @@ pub async fn {create}(ctx: Ctx, session: Session, flash: Flash, body: Body<{reco
     let user = current_user(&ctx, &session).await?;
     let input = body.parse()?;
     let db = ctx.db();
-{checks}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
+{checks}{create_files}    let {var} = {record}::create(input.into_form(user.id), &db).await?;
     let location = format!("/{path}/{{}}", {var}.id);
     flash.notice("Registro criado.")?;
     Ok(Created::new({var}).at(location))
@@ -298,8 +314,8 @@ pub async fn {update}(
     let mut {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
     let input = body.parse()?;
-{checks}    let owner = {var}.user_id;
-    {var}.update(input.into_form(owner), &db).await?;
+{checks}    let owner = {var}.user_id;{update_files}
+    {var}.update(input.into_form(owner), &db).await?;{after_update}
     flash.notice("Registro atualizado.")?;
     Ok(Json({var}))
 }}
@@ -310,9 +326,44 @@ pub async fn {delete}(ctx: Ctx, session: Session, flash: Flash, Path(id): Path<{
     let db = ctx.db();
     let {var} = {record}::query().scoped::<{record}Policy>(&user).find(id, &db).await?;
     authorize!({policy}(&user, &{var}))?;
-    {var}.delete(&db).await?;
+    {delete_body}
     flash.notice("Registro apagado.")?;
     Ok(NoContent)
+}}
+"#
+    )
+}
+
+/// A função que confere, no cadastro e na alteração, que cada `attachment` de `<Record>Input` é
+/// uma chave da pasta do dono (`<tabela>/<campo>/<id>/`, ADR 0459): a de outro usuário dá `422`
+/// no campo.
+fn files_check(names: &Names, fields: &[Field]) -> String {
+    let Names { record, table, .. } = names;
+    let mut checks = String::new();
+    for field in fields {
+        let Kind::Attachment { prefix, .. } = &field.kind else { continue };
+        let column = field.column();
+        let folder = format!("&format!(\"{prefix}/{{}}\", owner.get())");
+        checks.push_str(&if field.nullable {
+            format!(
+                "    if let Some(key) = &input.{column}\n        && let Err(message) = StorageKey::check_in(key, {folder})\n    {{\n        \
+                 errors.insert(\"{column}\".to_owned(), vec![message]);\n    }}\n"
+            )
+        } else {
+            format!(
+                "    if let Err(message) = StorageKey::check_in(&input.{column}, {folder}) {{\n        \
+                 errors.insert(\"{column}\".to_owned(), vec![message]);\n    }}\n"
+            )
+        });
+    }
+    format!(
+        r#"
+/// Os arquivos de `input` precisam ser da pasta de `owner`, para onde as actions de upload enviam
+/// os dele: sem isso, quem soubesse a chave de um arquivo de outro usuário o gravaria no próprio
+/// registro e o baixaria por ele. A de outra pasta dá `422` no campo (ADR 0459).
+pub(super) fn {table}_files_of(owner: UserId, input: &{record}Input) -> Result<()> {{
+    let mut errors = rors::FieldErrors::new();
+{checks}    if errors.is_empty() {{ Ok(()) }} else {{ Err(AppError::validation(errors)) }}
 }}
 "#
     )
@@ -378,11 +429,26 @@ pub(super) fn test(names: &Names, fields: &[Field], refs: &[Reference], crate_na
     let Names { record, var, table, path, .. } = names;
     let body = sample_body(fields);
     let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
-    let needs_owner_id = required.iter().any(|r| r.factory == Some(Factory::WithOwner));
+    // Com `attachment`, o corpo válido leva chaves da pasta da Ana, a única que o cadastro aceita
+    // dela (ADR 0459): o teste precisa do id dela.
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let needs_owner_id = files || required.iter().any(|r| r.factory == Some(Factory::WithOwner));
     let ana_id = if needs_owner_id { "ana_id" } else { "_" };
-    let setup = reference_setup(refs, crate_name, "ana_id");
-    // `app.ctx().db()` só aparece quando o teste cria os alvos das referências.
-    let record_uses = if setup.as_deref().is_some_and(|s| s.contains(".db()")) {
+    let setup = reference_setup(refs, crate_name, "ana_id").map(|s| owned_body(&s, files));
+    let (storage_use, valid_of) = if files {
+        ("use rors::storage::{CtxStorageExt as _, StorageKey};\n", valid_of(fields))
+    } else {
+        ("", String::new())
+    };
+    // A limpeza dos uploads órfãos (ADR 0461), gerada com os arquivos.
+    let (orphan_use, orphan) = if files {
+        super::scaffold::orphan_test(names, fields, crate_name, true)
+    } else {
+        (String::new(), String::new())
+    };
+    // `app.ctx().db()` aparece quando o teste cria os alvos das referências ou enfileira a
+    // limpeza dos órfãos.
+    let record_uses = if files || setup.as_deref().is_some_and(|s| s.contains(".db()")) {
         "CtxDbExt as _, DatabaseAdmin"
     } else {
         "DatabaseAdmin"
@@ -393,9 +459,9 @@ pub(super) fn test(names: &Names, fields: &[Field], refs: &[Reference], crate_na
 use rors::axum::body::Body;
 use rors::axum::http::{{Request, StatusCode}};
 use rors::record::{{{record_uses}}};
-use rors::testing::{{TestApp, TestClient}};
+{storage_use}use rors::testing::{{TestApp, TestClient}};
 use serde_json::{{Value, json}};
-
+{orphan_use}
 /// Aplicação com o banco de teste (SQLite em memória, um por `TestApp`) já migrado.
 async fn app() -> TestApp {{
     let app = TestApp::new({crate_name}::app());
@@ -424,7 +490,7 @@ async fn page(client: &TestClient<'_>, uri: &str) -> (StatusCode, Value) {{
 fn valid() -> Value {{
     {body}
 }}
-
+{valid_of}
 #[tokio::test]
 async fn the_{table}_pages_render_through_the_bridge() {{
     let app = app().await;
@@ -527,14 +593,157 @@ async fn a_{var}_cannot_point_to_a_{target_var}_of_another_user() {{
             ));
         }
     }
+    for field in fields {
+        if let Kind::Attachment { prefix, accept } = &field.kind {
+            out.push_str(&attachment_test(names, field, prefix, accept, setup.as_deref()));
+        }
+    }
+    if files {
+        out.push_str(super::scaffold::ATTACHMENT_TEST_HELPERS);
+    }
+    out.push_str(&orphan);
     out.push_str(&blank_test(&format!("/{path}"), fields, refs, setup.as_deref()));
     out
+}
+
+/// O corpo do teste com as chaves dos arquivos na pasta da Ana (`valid_of(ana_id)`, ADR 0459).
+fn owned_body(setup: &str, files: bool) -> String {
+    if files { setup.replace("valid()", "valid_of(ana_id)") } else { setup.to_owned() }
+}
+
+/// `valid_of(owner)`: o corpo válido com cada arquivo numa chave da pasta de `owner`.
+fn valid_of(fields: &[Field]) -> String {
+    let mut keys = String::new();
+    for field in fields {
+        let Kind::Attachment { prefix, accept } = &field.kind else { continue };
+        let ext = super::fields::sample_extension(accept);
+        keys.push_str(&format!(
+            "    body[\"{}\"] = json!(format!(\"{prefix}/{{owner}}/exemplo.{ext}\"));\n",
+            field.column()
+        ));
+    }
+    format!(
+        r#"
+/// O corpo válido com os arquivos na pasta de `owner`, a única que o cadastro aceita dele
+/// (ADR 0459). A chave não precisa existir no storage: o cadastro confere só a pasta.
+fn valid_of(owner: i64) -> Value {{
+    let mut body = valid();
+{keys}    body
+}}
+"#
+    )
+}
+
+/// O teste dos arquivos de `field` com dono (ADR 0459): cada usuário envia para a própria
+/// pasta, só grava chaves dela e só baixa os seus. Sem um corpo válido (`setup`), só o envio.
+fn attachment_test(
+    names: &Names,
+    field: &Field,
+    prefix: &str,
+    accept: &[super::fields::FileType],
+    setup: Option<&str>,
+) -> String {
+    let Names { path, table, .. } = names;
+    let (name, column) = (&field.name, field.column());
+    let ext = super::fields::sample_extension(accept);
+    let file = format!("{}_FILE", name.to_uppercase());
+    let age = format!("{}_ORPHAN_AGE", table.to_uppercase());
+    let sample = match accept.first() {
+        Some(kind) => format!("b\"{}\"", kind.sample.escape_ascii()),
+        None => "\"conteúdo fictício\".as_bytes()".to_owned(),
+    };
+    let refused = if accept.is_empty() {
+        String::new()
+    } else {
+        let labels = super::fields::file_kinds_labels(accept);
+        format!(
+            r#"
+
+    // Só {labels}, pelo conteúdo: um SVG com a extensão certa e um nome de outro tipo recebem `415`.
+    let svg = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", b"<svg></svg>");
+    ana.request(svg).await.assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    ana.post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.svg", "size": 11}}))
+        .await
+        .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);"#
+        )
+    };
+    let record = match setup {
+        None => String::new(),
+        Some(setup) => format!(
+            r#"
+{setup}
+    let mut body = body;
+    // Um arquivo da pasta da Bia, e uma pasta que só começa como a da Ana, não entram no cadastro.
+    let other = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", {file});
+    let other: Value = bia.request(other).await.assert_status(StatusCode::OK).json();
+    for foreign in [other["key"].clone(), json!(format!("{prefix}/{{ana_id}}0/exemplo.{ext}"))] {{
+        body["{column}"] = foreign;
+        let res = ana.post_json("/{path}", &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+        let problem: Value = res.json();
+        assert!(problem["errors"]["{column}"].is_array(), "{{problem}}");
+    }}
+    body["{column}"] = json!(key);
+    let created: Value = ana.post_json("/{path}", &body).await.assert_status(StatusCode::CREATED).json();
+    let id = created["id"].as_i64().expect("id numérico");
+    let res = ana.get(&format!("/{path}/{{id}}/{name}")).await.assert_status(StatusCode::OK);
+    assert_eq!(&res.body[..], {file});
+    // O arquivo de outro usuário responde como um que não existe.
+    bia.get(&format!("/{path}/{{id}}/{name}")).await.assert_status(StatusCode::NOT_FOUND);
+
+    // A limpeza dos órfãos não toca o arquivo de um registro, por mais velho que seja (ADR 0461).
+    let later = std::time::SystemTime::now() + {age} + std::time::Duration::from_secs(60);
+    discard_orphan_{table}_files(app.ctx(), later).await.expect("a limpeza roda");
+    assert!(stored(&app, &key).await, "o arquivo do registro fica");
+
+    // Nem na alteração.
+    body["{column}"] = other["key"].clone();
+    let res = ana.patch_json(&format!("/{path}/{{id}}"), &body).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Value = res.json();
+    assert!(problem["errors"]["{column}"].is_array(), "{{problem}}");
+
+    // Apagar o registro descarta o arquivo dele (ADR 0441).
+    ana.delete(&format!("/{path}/{{id}}")).await.assert_status(StatusCode::NO_CONTENT);
+    assert!(!stored(&app, &key).await, "o arquivo do registro apagado saiu do storage");"#
+        ),
+    };
+    format!(
+        r#"
+/// O arquivo fictício enviado a `{name}`.
+const {file}: &[u8] = {sample};
+
+#[tokio::test]
+async fn the_{name}_files_belong_to_whoever_sent_them() {{
+    let app = app().await;
+    let anonymous = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", {file});
+    app.request(anonymous).await.assert_status(StatusCode::UNAUTHORIZED);
+    let (ana, ana_id) = signed_in(&app, "ana@example.com").await;
+    let (bia, _) = signed_in(&app, "bia@example.com").await;
+    let upload = upload_form("/{path}/uploads/{name}", "exemplo.{ext}", {file});
+    let upload: Value = ana.request(upload).await.assert_status(StatusCode::OK).json();
+    let key = upload["key"].as_str().expect("a chave do arquivo").to_owned();
+    assert!(key.starts_with(&format!("{prefix}/{{ana_id}}/")) && key.ends_with(".{ext}"), "{{key}}");
+
+    // Fora do `s3`, o envio direto devolve `null`; a confirmação só aceita a pasta de quem confirma.
+    let start: Value = ana
+        .post_json("/{path}/uploads/{name}/direct", &json!({{"file_name": "exemplo.{ext}", "size": 19}}))
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert!(start.is_null(), "{{start}}");
+    let confirm = "/{path}/uploads/{name}/confirm";
+    ana.post_json(confirm, &json!({{"key": key}})).await.assert_status(StatusCode::OK);
+    bia.post_json(confirm, &json!({{"key": key}})).await.assert_status(StatusCode::UNPROCESSABLE_ENTITY);{refused}{record}
+}}
+"#
+    )
 }
 
 /// O teste do texto obrigatório em branco (`422` com o erro no campo), em `base`.
 fn blank_test(base: &str, fields: &[Field], refs: &[Reference], setup: Option<&str>) -> String {
     let required: Vec<&Reference> = refs.iter().filter(|r| !r.nullable).collect();
-    let ana_id = if required.iter().any(|r| r.factory == Some(Factory::WithOwner)) { "ana_id" } else { "_" };
+    let files = fields.iter().any(|f| matches!(f.kind, Kind::Attachment { .. }));
+    let owner_id = files || required.iter().any(|r| r.factory == Some(Factory::WithOwner));
+    let ana_id = if owner_id { "ana_id" } else { "_" };
     let mut out = String::new();
     if let Some(field) = fields.iter().find(|f| f.is_required_string()) {
         let name = &field.name;
@@ -542,7 +751,7 @@ fn blank_test(base: &str, fields: &[Field], refs: &[Reference], setup: Option<&s
         let body_setup = match (setup, required.iter().any(|r| r.owned)) {
             (Some(setup), true) => Some(setup.to_owned()),
             (None, true) => None,
-            (_, false) => Some("\n    let mut body = valid();".to_owned()),
+            (_, false) => Some(owned_body("\n    let mut body = valid();", files)),
         };
         if let Some(body_setup) = body_setup {
             out.push_str(&format!(

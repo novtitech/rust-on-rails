@@ -5,7 +5,7 @@
 //! valor é lido e enviado ao banco.
 
 use crate::error::DbError;
-use crate::record::{Date, Id, Timestamp};
+use crate::record::{Date, Id, Timestamp, Uuid};
 
 mod sealed {
     pub trait Sealed {}
@@ -26,6 +26,7 @@ pub enum Kind {
     Timestamp,
     Date,
     Json,
+    Uuid,
 }
 
 /// Valor pronto para ser enviado ao banco como parâmetro (nunca interpolado no SQL).
@@ -44,6 +45,7 @@ pub enum Param {
     Timestamp(Timestamp),
     Date(Date),
     Json(serde_json::Value),
+    Uuid(Uuid),
     /// Valor que não pôde ser convertido (um [`Json<T>`] cujo `Serialize` falhou): a consulta
     /// é recusada antes de chegar ao banco, com a mensagem do serializador.
     Unencodable(String),
@@ -230,6 +232,29 @@ impl Date {
 wrapped_types! {
     Timestamp as time::OffsetDateTime => Timestamp,
     Date as time::Date => Date,
+}
+
+impl sealed::Sealed for Uuid {}
+
+/// `UUID` no PostgreSQL; no SQLite, os 16 bytes num `BLOB`, a coluna que o `t.uuid(..)` das
+/// migrations cria lá (ADR 0417). Outro valor na coluna é erro de leitura.
+impl FieldType for Uuid {
+    type Base = Self;
+    const KIND: Kind = Kind::Uuid;
+
+    fn into_param(self) -> Param {
+        Param::Uuid(self)
+    }
+
+    fn decode(row: &Row, column: &str) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        match &row.0 {
+            #[cfg(feature = "sqlite")]
+            RowInner::Sqlite(r) => r.try_get::<uuid::Uuid, _>(column).map(Uuid::from_inner),
+            #[cfg(feature = "postgres")]
+            RowInner::Postgres(r) => r.try_get::<uuid::Uuid, _>(column).map(Uuid::from_inner),
+        }
+    }
 }
 
 /// Valor guardado numa coluna `json` (`JSONB` no PostgreSQL, `TEXT` no SQLite), convertido
@@ -422,6 +447,7 @@ macro_rules! bind_params {
                     $crate::record::value::Kind::Timestamp => query.bind(None::<time::OffsetDateTime>),
                     $crate::record::value::Kind::Date => query.bind(None::<time::Date>),
                     $crate::record::value::Kind::Json => query.bind(None::<sqlx::types::Json<serde_json::Value>>),
+                    $crate::record::value::Kind::Uuid => query.bind(None::<uuid::Uuid>),
                 },
                 $crate::record::value::Param::Bool(v) => query.bind(v),
                 $crate::record::value::Param::I16(v) => query.bind(v),
@@ -434,6 +460,7 @@ macro_rules! bind_params {
                 $crate::record::value::Param::Timestamp(v) => query.bind(v.into_inner()),
                 $crate::record::value::Param::Date(v) => query.bind(v.into_inner()),
                 $crate::record::value::Param::Json(v) => query.bind(sqlx::types::Json(v)),
+                $crate::record::value::Param::Uuid(v) => query.bind(v.into_inner()),
                 // Recusado por `Param::unencodable` antes de montar a consulta; se chegasse
                 // aqui, iria como `NULL` de texto, nunca como um valor inventado.
                 $crate::record::value::Param::Unencodable(_) => query.bind(None::<String>),

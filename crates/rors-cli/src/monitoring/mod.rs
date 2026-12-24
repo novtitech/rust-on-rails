@@ -196,6 +196,26 @@ fn groups(app: &str) -> String {
         annotations:
           summary: "{app}: mais de 5 falhas de jobs em 30 minutos na fila {{{{ $labels.queue }}}}"
           description: "Veja os jobs que falharam com `<app> jobs failed` e o erro de cada um."
+      - alert: RorsWebhooksFailing
+        expr: sum by (job, destination, reason) (increase(rors_webhooks_failed_total{{{job}}}[30m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: mais de 5 falhas de webhooks enviados ao destino {{{{ $labels.destination }}}} em 30 minutos ({{{{ $labels.reason }}}})"
+          description: "Com reason=status, quem recebe responde fora de 2xx; com private_address, o host resolve para a rede interna (RORS-HOOK-002). Veja o erro com `<app> jobs failed`."
+      - alert: RorsCacheFailing
+        expr: |
+          sum by (job) (rate(rors_cache_reads_total{{{job},result=~"error|timeout"}}[5m]))
+          /
+          sum by (job) (rate(rors_cache_reads_total{{{job}}}[5m]))
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{app}: mais de 5% das leituras do cache falham ou estouram o cache.timeout"
+          description: "As páginas continuam respondendo (o fetch calcula), mas sem o cache. Com result=timeout, o banco está lento; veja o log (warn) e db_client_operation_duration_seconds."
       - alert: RorsJobsQueueStuck
         expr: max by (job, queue) (rors_jobs_queue_latency_seconds{{{job}}}) > 300
         for: 10m
@@ -298,7 +318,14 @@ mod tests {
         let rules = file(RULES);
         assert!(rules.contains("  - name: minha-loja.alerts\n"), "{rules}");
         assert!(rules.contains("up{job=\"minha-loja\"} == 0"), "{rules}");
-        for alert in ["RorsHighErrorRate", "RorsHighLatency", "RorsJobsQueueStuck", "RorsDbPoolSaturated"] {
+        for alert in [
+            "RorsHighErrorRate",
+            "RorsHighLatency",
+            "RorsJobsQueueStuck",
+            "RorsDbPoolSaturated",
+            "RorsWebhooksFailing",
+            "RorsCacheFailing",
+        ] {
             assert!(rules.contains(&format!("- alert: {alert}\n")), "{alert}");
         }
         // Só métricas que o `/metrics` publica.
@@ -310,9 +337,16 @@ mod tests {
             "db_client_connection_count",
             "db_client_connection_max",
             "rors_metrics_collector_success",
+            "rors_webhooks_failed_total",
+            "rors_cache_reads_total",
         ] {
             assert!(rules.contains(metric), "{metric}");
         }
+        assert!(
+            rules.contains("rors_cache_reads_total{job=\"minha-loja\",result=~\"error|timeout\"}[5m]"),
+            "o alerta do cache conta só as falhas e os prazos: {rules}"
+        );
+        assert!(rules.contains("{{ $labels.destination }}"), "o destino do webhook chega ao alerta");
         assert!(rules.contains("{{ $labels.queue }}"), "o template do Alertmanager sobrevive ao format!");
 
         let monitor = file(SERVICE_MONITOR);

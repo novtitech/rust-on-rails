@@ -134,12 +134,13 @@ const LEVELS: [&str; 5] = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
 
 /// `logs_tail`: as últimas `limit` linhas de log do app, da mais nova à mais antiga, do nível
 /// `level` para cima e, com `contains`, só as que trazem o texto na mensagem (sem diferenciar
-/// maiúsculas).
+/// maiúsculas) e, com `tenant`, só as emitidas no escopo dele (ADR 0423).
 pub(crate) fn logs_tail(
     root: &Path,
     limit: u64,
     level: Option<&str>,
     contains: Option<&str>,
+    tenant: Option<u64>,
 ) -> Result<Value, ToolError> {
     let limit = usize::try_from(limit.clamp(1, MAX_LOG_LINES)).unwrap_or(50);
     let max_rank = match level {
@@ -173,6 +174,8 @@ pub(crate) fn logs_tail(
                 .as_deref()
                 .is_none_or(|n| l.get("message").and_then(Value::as_str).is_some_and(|m| m.to_lowercase().contains(n)))
         })
+        // O filtro fica deste lado: um app de antes do campo `tenant` dá a lista vazia, não a de todos.
+        .filter(|l| tenant.is_none_or(|t| l.get("tenant").and_then(Value::as_u64) == Some(t)))
         .take(limit)
         .collect();
     Ok(json!({ "status": "ok", "logs": logs, "untrusted_data": true }))
@@ -400,6 +403,28 @@ mod tests {
     }
 
     #[test]
+    fn logs_tail_filters_by_the_tenant_the_line_was_emitted_in() {
+        let line = |message: &str, tenant: Option<u64>| {
+            let mut l = json!({ "at_ms": 1, "level": "INFO", "target": "app", "message": message, "fields": {} });
+            if let Some(t) = tenant {
+                l["tenant"] = json!(t);
+            }
+            l
+        };
+        let body =
+            json!({ "max": 500, "logs": [line("do 4", Some(4)), line("sem tenant", None), line("do 5", Some(5))] })
+                .to_string();
+        let serve = || project(serve_once(format!("HTTP/1.0 200 OK\r\n\r\n{body}")));
+        let four = logs_tail(serve().path(), 50, None, None, Some(4)).unwrap();
+        let messages: Vec<&str> =
+            four["logs"].as_array().unwrap().iter().map(|l| l["message"].as_str().unwrap()).collect();
+        assert_eq!(messages, ["do 4"]);
+        let none = logs_tail(serve().path(), 50, None, None, Some(9)).unwrap();
+        assert_eq!(none["logs"], json!([]), "um tenant sem linhas não mostra as de todos");
+        assert_eq!(logs_tail(serve().path(), 50, None, None, None).unwrap()["logs"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn logs_tail_filters_by_level_and_text_and_marks_untrusted_data() {
         let line = |level: &str, message: &str| json!({ "at_ms": 1, "level": level, "target": "app", "message": message, "fields": {} });
         let body = json!({ "max": 500, "logs": [
@@ -408,23 +433,28 @@ mod tests {
         .to_string();
         let serve = || project(serve_once(format!("HTTP/1.0 200 OK\r\n\r\n{body}")));
 
-        let all = logs_tail(serve().path(), 50, None, None).unwrap();
+        let all = logs_tail(serve().path(), 50, None, None, None).unwrap();
         assert_eq!(all["logs"].as_array().unwrap().len(), 4);
         assert_eq!(all["untrusted_data"], true);
-        let warn = logs_tail(serve().path(), 50, Some("warn"), None).unwrap();
+        let warn = logs_tail(serve().path(), 50, Some("warn"), None, None).unwrap();
         let levels: Vec<&str> = warn["logs"].as_array().unwrap().iter().map(|l| l["level"].as_str().unwrap()).collect();
         assert_eq!(levels, ["ERROR", "WARN"]);
-        let pedido = logs_tail(serve().path(), 2, None, Some("pedido")).unwrap();
+        let pedido = logs_tail(serve().path(), 2, None, Some("pedido"), None).unwrap();
         let messages: Vec<&str> =
             pedido["logs"].as_array().unwrap().iter().map(|l| l["message"].as_str().unwrap()).collect();
         assert_eq!(messages, ["Pedido criado", "falha no PEDIDO 7"], "sem diferenciar maiúsculas, até `limit`");
 
         let dir = project(1);
-        assert!(logs_tail(dir.path(), 5, Some("verbose"), None).unwrap_err().message.contains("`level = \"verbose\"`"));
+        assert!(
+            logs_tail(dir.path(), 5, Some("verbose"), None, None)
+                .unwrap_err()
+                .message
+                .contains("`level = \"verbose\"`")
+        );
         let long = "x".repeat(MAX_CONTAINS + 1);
-        assert!(logs_tail(dir.path(), 5, None, Some(&long)).unwrap_err().message.contains("até 200"));
+        assert!(logs_tail(dir.path(), 5, None, Some(&long), None).unwrap_err().message.contains("até 200"));
         let other = project(serve_once("HTTP/1.0 200 OK\r\n\r\n{\"requests\": []}".to_owned()));
-        assert!(logs_tail(other.path(), 5, None, None).unwrap_err().message.contains("sem `logs`"));
+        assert!(logs_tail(other.path(), 5, None, None, None).unwrap_err().message.contains("sem `logs`"));
     }
 
     #[test]

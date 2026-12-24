@@ -18,6 +18,12 @@ rors-i18n.workspace = true
 rors-jobs = { workspace = true, optional = true }
 rors-macros.workspace = true
 rors-mailer.workspace = true
+# Arquivos (ADR 0431): `.storage()` e `ctx.storage()`.
+rors-storage.workspace = true
+# Cache (ADR 0462): `.cache()` e `ctx.cache()`.
+rors-cache.workspace = true
+# Webhooks enviados (ADR 0426): a entrega vai pela fila de jobs, então só com um dialeto.
+rors-webhooks = { workspace = true, optional = true }
 rors-record = { workspace = true, optional = true }
 rors-web.workspace = true
 serde.workspace = true
@@ -37,8 +43,8 @@ default = []
 # HTTPS no servidor embutido (`[server.tls]`), com X25519MLKEM768 (ADR 0027).
 tls = ["rors-web/tls"]
 # Camada de dados (`rors-record`), por dialeto. Sem nenhuma, a aplicação não tem banco.
-sqlite = ["dep:rors-record", "rors-record/sqlite", "rors-auth/database", "dep:rors-jobs", "rors-jobs/sqlite", "rors-mailer/sqlite"]
-postgres = ["dep:rors-record", "rors-record/postgres", "rors-auth/database", "dep:rors-jobs", "rors-jobs/postgres", "rors-mailer/postgres"]
+sqlite = ["dep:rors-record", "rors-record/sqlite", "rors-auth/database", "dep:rors-jobs", "rors-jobs/sqlite", "rors-mailer/sqlite", "dep:rors-webhooks", "rors-webhooks/sqlite", "rors-cache/sqlite"]
+postgres = ["dep:rors-record", "rors-record/postgres", "rors-auth/database", "dep:rors-jobs", "rors-jobs/postgres", "rors-mailer/postgres", "dep:rors-webhooks", "rors-webhooks/postgres", "rors-cache/postgres"]
 
 [lints]
 workspace = true

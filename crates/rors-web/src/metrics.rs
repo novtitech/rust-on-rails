@@ -413,8 +413,31 @@ pub(crate) async fn collect(ctx: &Ctx, timeout: Duration) -> String {
         render_job_counters(&mut out, &rors_core::job_metrics::snapshot());
         let (events, subscribers) = rors_core::event_metrics::snapshot();
         render_event_counters(&mut out, &events, &subscribers);
+        render_webhook_counters(&mut out, &rors_core::webhook_metrics::snapshot());
     }
+    render_cache_counters(&mut out, &rors_core::cache_metrics::snapshot());
     out
+}
+
+/// Os contadores do cache deste processo (ADR 0480): leituras e gravações por resultado. Ficam
+/// de fora até a primeira leitura ou gravação.
+fn render_cache_counters(out: &mut String, stats: &rors_core::cache_metrics::CacheStats) {
+    if stats.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "# HELP rors_cache_reads_total Leituras do cache deste processo, por resultado.");
+    let _ = writeln!(out, "# TYPE rors_cache_reads_total counter");
+    for (result, count) in
+        [("hit", stats.hits), ("miss", stats.misses), ("error", stats.read_errors), ("timeout", stats.read_timeouts)]
+    {
+        let _ = writeln!(out, "rors_cache_reads_total{{result=\"{result}\"}} {count}");
+    }
+    let _ = writeln!(out, "# HELP rors_cache_writes_total Gravações do cache deste processo, por resultado.");
+    let _ = writeln!(out, "# TYPE rors_cache_writes_total counter");
+    for (result, count) in [("stored", stats.stored), ("error", stats.write_errors), ("timeout", stats.write_timeouts)]
+    {
+        let _ = writeln!(out, "rors_cache_writes_total{{result=\"{result}\"}} {count}");
+    }
 }
 
 /// Os contadores de jobs deste processo (ADR 0112): enfileirados, falhas e duração das
@@ -481,6 +504,34 @@ fn render_event_counters(
     let _ = writeln!(out, "# TYPE rors_events_failed_total counter");
     for s in subscribers {
         let _ = writeln!(out, "rors_events_failed_total{{{}}} {}", label(s), s.failed);
+    }
+}
+
+/// Os contadores dos webhooks enviados deste processo (ADR 0427): entregas por destino e falhas
+/// por destino e motivo. Um destino só aparece depois da primeira tentativa.
+fn render_webhook_counters(out: &mut String, series: &[rors_core::webhook_metrics::WebhookStats]) {
+    if series.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "# HELP rors_webhooks_delivered_total Webhooks enviados com resposta 2xx por este processo.");
+    let _ = writeln!(out, "# TYPE rors_webhooks_delivered_total counter");
+    for s in series.iter().filter(|s| s.failure.is_none()) {
+        let _ =
+            writeln!(out, "rors_webhooks_delivered_total{{destination=\"{}\"}} {}", escape(&s.destination), s.count);
+    }
+    let _ =
+        writeln!(out, "# HELP rors_webhooks_failed_total Tentativas de envio de webhook que falharam neste processo.");
+    let _ = writeln!(out, "# TYPE rors_webhooks_failed_total counter");
+    for s in series {
+        if let Some(failure) = s.failure {
+            let destination = escape(&s.destination);
+            let _ = writeln!(
+                out,
+                "rors_webhooks_failed_total{{destination=\"{destination}\",reason=\"{}\"}} {}",
+                failure.as_str(),
+                s.count
+            );
+        }
     }
 }
 
@@ -610,6 +661,31 @@ mod tests {
         cfg.token = token.into();
         cfg.allow_networks = vec!["127.0.0.0/8".into()];
         MetricsAccess::from_config(&cfg, &["127.0.0.2".into()]).unwrap()
+    }
+
+    #[test]
+    fn cache_counters_render_by_result_and_stay_out_until_used() {
+        let mut out = String::new();
+        render_cache_counters(&mut out, &rors_core::cache_metrics::CacheStats::default());
+        assert_eq!(out, "", "sem leituras nem gravações, nada");
+
+        let mut stats = rors_core::cache_metrics::CacheStats::default();
+        (stats.hits, stats.misses, stats.read_errors, stats.read_timeouts) = (5, 3, 2, 1);
+        (stats.stored, stats.write_errors, stats.write_timeouts) = (4, 6, 7);
+        render_cache_counters(&mut out, &stats);
+        for line in [
+            "# TYPE rors_cache_reads_total counter",
+            r#"rors_cache_reads_total{result="hit"} 5"#,
+            r#"rors_cache_reads_total{result="miss"} 3"#,
+            r#"rors_cache_reads_total{result="error"} 2"#,
+            r#"rors_cache_reads_total{result="timeout"} 1"#,
+            "# TYPE rors_cache_writes_total counter",
+            r#"rors_cache_writes_total{result="stored"} 4"#,
+            r#"rors_cache_writes_total{result="error"} 6"#,
+            r#"rors_cache_writes_total{result="timeout"} 7"#,
+        ] {
+            assert!(out.lines().any(|l| l == line), "falta `{line}`:\n{out}");
+        }
     }
 
     #[test]

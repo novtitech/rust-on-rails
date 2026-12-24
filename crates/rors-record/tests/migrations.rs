@@ -239,6 +239,44 @@ async fn migrate_applies_pending_migrations_in_order_once() {
     .await;
 }
 
+/// A chave do lock de migração do PostgreSQL (`PG_LOCK_KEY` do migrator): "rorsmig" em ASCII.
+const PG_MIGRATION_LOCK: i64 = 0x0072_6f72_736d_6967;
+
+#[tokio::test]
+async fn status_only_reads_and_does_not_wait_for_a_running_migration() {
+    both("status_read_only", |db| async move {
+        let migrator = Migrator::with_migrations(db.clone(), BASE).unwrap();
+        assert!(migrator.status().await.unwrap().iter().all(|m| m.state == MigrationState::Pending));
+        assert!(!table_exists(&db, "rors_schema_migrations").await, "o status não cria a tabela de controle");
+        migrator.migrate().await.unwrap();
+
+        // Outro processo no meio de uma migração segura o lock: o status (o `/ready`) não espera.
+        let status = match db.dialect() {
+            Dialect::Sqlite => {
+                let mut holder = db.as_sqlite().unwrap().begin_with("BEGIN IMMEDIATE").await.unwrap();
+                sqlx::query("INSERT INTO categories (name) VALUES ('x')").execute(&mut *holder).await.unwrap();
+                let status = tokio::time::timeout(std::time::Duration::from_secs(2), migrator.status()).await;
+                holder.rollback().await.unwrap();
+                status
+            }
+            _ => {
+                let mut holder = db.as_postgres().unwrap().begin().await.unwrap();
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(PG_MIGRATION_LOCK)
+                    .execute(&mut *holder)
+                    .await
+                    .unwrap();
+                let status = tokio::time::timeout(std::time::Duration::from_secs(2), migrator.status()).await;
+                holder.rollback().await.unwrap();
+                status
+            }
+        };
+        let status = status.expect("o status não espera o lock da migração").unwrap();
+        assert!(status.iter().all(|m| m.state == MigrationState::Applied), "{status:?}");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn rollback_undoes_the_latest_migrations() {
     both("rollback", |db| async move {

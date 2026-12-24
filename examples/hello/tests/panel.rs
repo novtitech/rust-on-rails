@@ -156,7 +156,55 @@ async fn a_failed_job_shows_its_tenant_in_the_panel() {
     assert_eq!(body["failed"][0]["tenant"], 4, "{body}");
     let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
     assert!(html.contains("<th>Tenant</th>"), "a coluna aparece com um job de tenant: {html}");
-    assert!(html.contains("<td>4</td>"), "{html}");
+    assert!(html.contains("<a href=\"/_rors?tenant=4#jobs\">4</a>"), "o tenant leva ao filtro: {html}");
+}
+
+#[tokio::test]
+async fn the_jobs_section_can_show_a_single_tenant() {
+    use hello::features::audit::RecordAudit;
+    use rors::jobs::Job as _;
+    use rors::record::tenant::with_tenant;
+    use rors::record::{CtxDbExt as _, DatabaseAdmin};
+
+    let app = TestApp::new(hello::app());
+    let admin = app.ctx().try_get::<dyn DatabaseAdmin>().expect("hello tem banco");
+    admin.migrate().await.expect("migrations do exemplo aplicam");
+    let db = app.ctx().db();
+    for (tenant, message) in [(4_i64, "a"), (4, "b"), (5, "c")] {
+        with_tenant(tenant, RecordAudit { message: message.into() }.enqueue(&db)).await.expect("enfileira");
+    }
+    RecordAudit { message: "sem tenant".into() }.enqueue(&db).await.expect("enfileira sem tenant");
+    rors::sql!("UPDATE rors_jobs SET failed_at = 1, last_error = 'falha simulada' WHERE tenant_id = 5")
+        .execute(&db)
+        .await
+        .expect("marca o do tenant 5 como falho");
+
+    let all: Value = panel(&app, "/_rors/api/jobs", Some(LOOPBACK), None).await.json();
+    assert!(all.get("tenant").is_none(), "sem filtro, sem tenant: {all}");
+    assert_eq!(all["queues"][0]["ready"], 3, "{all}");
+
+    let four: Value = panel(&app, "/_rors/api/jobs?tenant=4", Some(LOOPBACK), None).await.json();
+    assert_eq!(four["tenant"], 4, "{four}");
+    assert_eq!(four["queues"][0]["ready"], 2, "só os do tenant 4: {four}");
+    assert_eq!(four["failed"], serde_json::json!([]), "o falho é do tenant 5: {four}");
+
+    let five: Value = panel(&app, "/_rors/api/jobs?tenant=5", Some(LOOPBACK), None).await.json();
+    assert_eq!(five["queues"][0]["ready"], 0, "{five}");
+    assert_eq!(five["queues"][0]["failed"], 1, "{five}");
+    assert_eq!(five["failed"][0]["tenant"], 5, "{five}");
+
+    let html = panel(&app, "/_rors?tenant=5", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("<h2>Jobs do tenant 5</h2>"), "{html}");
+    assert!(html.contains("<code>jobs retry --tenant 5</code>"), "{html}");
+    assert!(html.contains("<a href=\"/_rors#jobs\">"), "o link de volta a todos: {html}");
+
+    let html = panel(&app, "/_rors?tenant=8", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("Nenhum job do tenant 8 nas filas."), "{html}");
+
+    // Um valor que não é id de tenant vira erro na seção, sem cair na lista de todos.
+    let bad: Value = panel(&app, "/_rors/api/jobs?tenant=abc", Some(LOOPBACK), None).await.json();
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("?tenant=")), "{bad}");
+    assert_eq!(bad["queues"], serde_json::json!([]), "{bad}");
 }
 
 #[tokio::test]
@@ -443,4 +491,48 @@ async fn the_panel_marks_the_deprecated_routes() {
         "{html}"
     );
     assert_eq!(html.matches("class=\"warn\"").count(), 2, "só as rotas cobertas");
+}
+
+/// Tenant pelo cabeçalho fictício `X-Demo-Tenant`; sem ele, a requisição roda sem tenant.
+#[derive(Debug)]
+pub struct HeaderTenant;
+
+impl rors::ResolveTenant for HeaderTenant {
+    async fn resolve(_ctx: &rors::Ctx, parts: &mut rors::axum::http::request::Parts) -> rors::Result<Option<i64>> {
+        Ok(parts.headers.get("x-demo-tenant").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()))
+    }
+}
+
+#[tokio::test]
+async fn recent_requests_show_and_filter_the_tenant_they_ran_in() {
+    let app = TestApp::new(hello::app().tenant::<HeaderTenant>());
+    for (path, tenant) in [("/products/1", Some("4")), ("/products/2", Some("5")), ("/products/3", None)] {
+        panel(&app, path, None, tenant.map(|t| ("x-demo-tenant", t))).await.assert_status(StatusCode::OK);
+    }
+
+    let all: Value = panel(&app, "/_rors/api/requests", Some(LOOPBACK), None).await.json();
+    let tenants: Vec<_> = all["requests"].as_array().expect("lista").iter().map(|r| r.get("tenant").cloned()).collect();
+    assert_eq!(tenants, [None, Some(5.into()), Some(4.into())], "sem tenant, o campo fica de fora: {all}");
+    assert!(all.get("tenant").is_none(), "{all}");
+
+    let four: Value = panel(&app, "/_rors/api/requests?tenant=4", Some(LOOPBACK), None).await.json();
+    assert_eq!(four["tenant"], 4, "{four}");
+    let paths: Vec<_> = four["requests"].as_array().expect("lista").iter().map(|r| r["path"].clone()).collect();
+    assert_eq!(paths, ["/products/1"], "só a do tenant 4: {four}");
+
+    let html = panel(&app, "/_rors", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("<th>Tenant</th>"), "a coluna aparece com uma requisição de tenant: {html}");
+    assert!(html.contains("<a href=\"/_rors?tenant=5#requisicoes\">5</a>"), "o tenant leva ao filtro: {html}");
+
+    let html = panel(&app, "/_rors?tenant=5", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("<h2>Requisições do tenant 5</h2>"), "{html}");
+    assert!(html.contains("/products/2") && !html.contains("/products/1<"), "{html}");
+    assert!(html.contains("<a href=\"/_rors#requisicoes\">"), "o link de volta a todas: {html}");
+    let html = panel(&app, "/_rors?tenant=8", Some(LOOPBACK), None).await.text();
+    assert!(html.contains("Nenhuma requisição recente do tenant 8."), "{html}");
+
+    // Um valor que não é id de tenant vira erro, sem cair na lista de todas.
+    let bad: Value = panel(&app, "/_rors/api/requests?tenant=abc", Some(LOOPBACK), None).await.json();
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("?tenant=")), "{bad}");
+    assert_eq!(bad["requests"], serde_json::json!([]), "{bad}");
 }

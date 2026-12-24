@@ -28,6 +28,17 @@ pub enum Lint {
     DropColumn,
     /// Índice numa tabela existente: no PostgreSQL, bloqueia as escritas na tabela até terminar.
     IndexOnExistingTable,
+    /// `SET NOT NULL` no SQL à mão sobre uma tabela existente (ADR 0420): no PostgreSQL, trava a
+    /// tabela inteira enquanto confere todas as linhas, e falha se alguma tiver `NULL`.
+    SetNotNull,
+    /// `ALTER COLUMN .. TYPE` no SQL à mão sobre uma tabela existente (ADR 0421): no PostgreSQL,
+    /// em geral reescreve a tabela e os índices com ela travada, e a release anterior lê o tipo
+    /// antigo.
+    AlterColumnType,
+    /// `ADD COLUMN` no SQL à mão que preenche cada linha existente (ADR 0425): um padrão volátil
+    /// (`gen_random_uuid()`), `serial`, `IDENTITY` ou `GENERATED .. STORED`. No PostgreSQL,
+    /// reescreve a tabela com ela travada.
+    AddColumnRewrite,
 }
 
 impl Lint {
@@ -40,6 +51,9 @@ impl Lint {
             Lint::DropTable => "drop_table",
             Lint::DropColumn => "drop_column",
             Lint::IndexOnExistingTable => "index_on_existing_table",
+            Lint::SetNotNull => "set_not_null",
+            Lint::AlterColumnType => "alter_column_type",
+            Lint::AddColumnRewrite => "add_column_rewrite",
         }
     }
 }
@@ -466,6 +480,30 @@ pub(crate) fn dual_writes(migrations: &[MigrationDef], records: &[&RecordDef]) -
     findings
 }
 
+/// As colunas marcadas com `deprecated_column`, com o primeiro Record (pelo nome) que as marca.
+fn contracts<'a>(records: &[&'a RecordDef]) -> HashMap<(&'a str, &'a str), &'a RecordDef> {
+    let mut sorted: Vec<&RecordDef> = records.to_vec();
+    sorted.sort_by_key(|r| r.name);
+    let mut out = HashMap::new();
+    for record in sorted {
+        for column in record.deprecated_columns {
+            out.entry((record.table, *column)).or_insert(record);
+        }
+    }
+    out
+}
+
+/// O motivo do `drop_column` aceito no contract do expand/contract (ADR 0412).
+fn contract_reason(record: &RecordDef, table: &str, column: &str) -> String {
+    format!(
+        "contract do expand/contract: o Record `{}` ({}:{}) marca `{table}.{column}` como `deprecated_column`; \
+         a marca precisa ter ido num deploy anterior a este",
+        record.name,
+        tidy_path(record.file),
+        record.line
+    )
+}
+
 /// As `deprecated_column` dos Records cruzadas com as colunas do fim das migrations (ADR 0369).
 /// A coluna obrigatória faz falhar toda inserção do Record, que não a grava mais; a que nenhuma
 /// migration criou é erro de digitação. A coluna já apagada ou renomeada é o contract feito, e
@@ -538,6 +576,7 @@ enum FieldKind {
     Timestamp,
     Bytes,
     Json,
+    Uuid,
 }
 
 impl FieldKind {
@@ -559,6 +598,7 @@ impl FieldKind {
             "Date" => Self::Date,
             "Timestamp" => Self::Timestamp,
             "Json" => Self::Json,
+            "Uuid" => Self::Uuid,
             // `Id<T>` e os ids gerados pelo `#[derive(Record)]` (`CategoryId`) são `i64`.
             "Id" => Self::Int64,
             other if other.len() > 2 && other.ends_with("Id") && other.starts_with(char::is_uppercase) => Self::Int64,
@@ -578,7 +618,8 @@ impl FieldKind {
             | (Self::Date, C::Date)
             | (Self::Timestamp, C::Timestamp)
             | (Self::Bytes, C::Binary)
-            | (Self::Json, C::Json) => Fit::Fits,
+            | (Self::Json, C::Json)
+            | (Self::Uuid, C::Uuid) => Fit::Fits,
             (Self::Int64, C::Integer) => Fit::Narrows,
             _ => Fit::Mismatch,
         }
@@ -596,6 +637,7 @@ impl FieldKind {
             Self::Timestamp => "t.timestamp(..)",
             Self::Bytes => "t.binary(..)",
             Self::Json => "t.json(..)",
+            Self::Uuid => "t.uuid(..)",
         }
     }
 }
@@ -753,7 +795,29 @@ pub(crate) fn deprecated_in_queries(
 /// Os identificadores do SQL, em minúsculas: palavras e nomes entre aspas duplas, fora de
 /// textos (`'...'`) e comentários (`--` e `/* */`).
 fn identifiers(sql: &str) -> HashSet<String> {
-    let mut names = HashSet::new();
+    tokens(sql)
+        .into_iter()
+        .filter_map(|t| match t {
+            Token::Word(name) => Some(name),
+            Token::Punct(_) => None,
+        })
+        .collect()
+}
+
+/// Uma peça do SQL lida por [`tokens`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    /// Palavra ou nome entre aspas duplas, em minúsculas.
+    Word(String),
+    /// `.`, `;`, `,`, `(` ou `)`: separam o schema da tabela, um comando do outro e as
+    /// cláusulas de um `ALTER TABLE`.
+    Punct(char),
+}
+
+/// As palavras do SQL em ordem, com a pontuação de [`Token::Punct`], fora de textos e
+/// comentários.
+fn tokens(sql: &str) -> Vec<Token> {
+    let mut names = Vec::new();
     let mut chars = sql.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -773,7 +837,7 @@ fn identifiers(sql: &str) -> HashSet<String> {
                     }
                     name.push(inner);
                 }
-                names.insert(name.to_lowercase());
+                names.push(Token::Word(name.to_lowercase()));
             }
             '-' if chars.next_if_eq(&'-').is_some() => {
                 for inner in chars.by_ref() {
@@ -796,20 +860,157 @@ fn identifiers(sql: &str) -> HashSet<String> {
                 while let Some(inner) = chars.next_if(|n| n.is_alphanumeric() || *n == '_' || *n == '$') {
                     name.push(inner);
                 }
-                names.insert(name.to_lowercase());
+                names.push(Token::Word(name.to_lowercase()));
             }
             // números e `$1`: o resto da palavra não é identificador
             c if c.is_ascii_digit() || c == '$' => {
                 while chars.next_if(|n| n.is_alphanumeric() || *n == '_').is_some() {}
             }
+            '.' | ';' | ',' | '(' | ')' => names.push(Token::Punct(c)),
             _ => {}
         }
     }
     names
 }
 
+/// Funções que o PostgreSQL avalia de novo a cada linha: num `ADD COLUMN .. DEFAULT`, obrigam
+/// a reescrever a tabela (ADR 0425).
+const VOLATILE_DEFAULTS: [&str; 12] = [
+    "gen_random_uuid",
+    "uuidv4",
+    "uuidv7",
+    "uuid_generate_v1",
+    "uuid_generate_v1mc",
+    "uuid_generate_v4",
+    "random",
+    "clock_timestamp",
+    "timeofday",
+    "nextval",
+    "txid_current",
+    "gen_random_bytes",
+];
+
+/// Os tipos `serial`, que são um `DEFAULT nextval(..)`.
+const SERIAL_TYPES: [&str; 6] = ["serial", "bigserial", "smallserial", "serial2", "serial4", "serial8"];
+
+/// As cláusulas de um `ALTER TABLE` (o que vem depois de `ALTER TABLE`), separadas pelas
+/// vírgulas fora de parênteses.
+fn clauses(rest: &[Token]) -> Vec<&[Token]> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (i, token) in rest.iter().enumerate() {
+        match token {
+            Token::Punct('(') => depth = depth.saturating_add(1),
+            Token::Punct(')') => depth = depth.saturating_sub(1),
+            Token::Punct(',') if depth == 0 => {
+                out.extend(rest.get(start..i));
+                start = i.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    out.extend(rest.get(start..));
+    out
+}
+
+/// Se a cláusula adiciona uma coluna que o PostgreSQL preenche linha a linha (ADR 0425).
+fn adds_rewriting_column(clause: &[Token]) -> bool {
+    let words: Vec<&str> = clause
+        .iter()
+        .filter_map(|t| match t {
+            Token::Word(w) => Some(w.as_str()),
+            Token::Punct(_) => None,
+        })
+        .collect();
+    // Na primeira cláusula, o nome da tabela vem antes do `ADD`.
+    let Some(add) = words.iter().position(|w| *w == "add") else { return false };
+    let mut at = add.saturating_add(1);
+    if words.get(at) == Some(&"column") {
+        at += 1;
+    }
+    if words.get(at..at.saturating_add(3)) == Some(&["if", "not", "exists"][..]) {
+        at += 3;
+    }
+    let constraint = ["constraint", "primary", "unique", "foreign", "check", "exclude", "index"];
+    if words.get(add.saturating_add(1)).is_none_or(|w| constraint.contains(w)) {
+        return false;
+    }
+    // `at` é o nome da coluna; o tipo vem logo depois.
+    let after = words.get(at.saturating_add(1)..).unwrap_or_default();
+    let serial = after.first().is_some_and(|ty| SERIAL_TYPES.contains(ty));
+    let identity = after.windows(2).any(|w| w == ["as", "identity"]);
+    let stored = after.contains(&"generated") && after.contains(&"stored");
+    let volatile = after
+        .iter()
+        .position(|w| *w == "default")
+        .is_some_and(|d| after.get(d..).unwrap_or_default().iter().any(|w| VOLATILE_DEFAULTS.contains(w)));
+    serial || identity || stored || volatile
+}
+
+/// Os riscos de cada `ALTER TABLE` do SQL e a tabela, como o SQL a escreve (com o schema, se
+/// houver), em minúsculas: `SET NOT NULL` (ADR 0420) e `ALTER [COLUMN] .. [SET DATA] TYPE`
+/// (ADR 0421).
+fn risky_alters(sql: &str) -> Vec<(Lint, String)> {
+    let tokens = tokens(sql);
+    let mut found = Vec::new();
+    for statement in tokens.split(|t| *t == Token::Punct(';')) {
+        let word = |i: usize| match statement.get(i) {
+            Some(Token::Word(w)) => Some(w.as_str()),
+            _ => None,
+        };
+        if word(0) != Some("alter") || word(1) != Some("table") {
+            continue;
+        }
+        let sets_not_null = statement.windows(3).any(|w| {
+            matches!(w, [Token::Word(a), Token::Word(b), Token::Word(c)] if a == "set" && b == "not" && c == "null")
+        });
+        // `ALTER COLUMN c TYPE`, `ALTER c TYPE` e `ALTER c SET DATA TYPE`, depois do `ALTER TABLE`.
+        let changes_type = statement.get(2..).is_some_and(|rest| {
+            rest.windows(3).any(|w| match w {
+                [Token::Word(a), Token::Word(b), Token::Word(c)] => {
+                    (a == "alter" && b != "column" && b != "constraint" && c == "type")
+                        || (a == "set" && b == "data" && c == "type")
+                }
+                _ => false,
+            }) || rest.windows(4).any(|w| {
+                matches!(w, [Token::Word(a), Token::Word(b), Token::Word(_), Token::Word(d)]
+                    if a == "alter" && b == "column" && d == "type")
+            })
+        });
+        let rewrites = statement.get(2..).is_some_and(|rest| clauses(rest).into_iter().any(adds_rewriting_column));
+        if !sets_not_null && !changes_type && !rewrites {
+            continue;
+        }
+        // `ALTER TABLE [IF EXISTS] [ONLY] [schema.]tabela`
+        let mut at = 2;
+        if word(at) == Some("if") && word(at + 1) == Some("exists") {
+            at += 2;
+        }
+        if word(at) == Some("only") {
+            at += 1;
+        }
+        let Some(mut table) = word(at).map(str::to_owned) else { continue };
+        while statement.get(at + 1) == Some(&Token::Punct('.')) {
+            let Some(next) = word(at + 2) else { break };
+            table = format!("{table}.{next}");
+            at += 2;
+        }
+        if sets_not_null {
+            found.push((Lint::SetNotNull, table.clone()));
+        }
+        if changes_type {
+            found.push((Lint::AlterColumnType, table.clone()));
+        }
+        if rewrites {
+            found.push((Lint::AddColumnRewrite, table));
+        }
+    }
+    found
+}
+
 /// Confere as migrations, na ordem das versões.
-pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<MigrationLint> {
+pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect, records: &[&RecordDef]) -> Vec<MigrationLint> {
+    let contracts = contracts(records);
     let mut findings = Vec::new();
     for def in migrations {
         let migration = def.build();
@@ -887,10 +1088,64 @@ pub(crate) fn lint(migrations: &[MigrationDef], dialect: Dialect) -> Vec<Migrati
                 )),
                 _ => None,
             };
-            if let Some((lint, message, fix)) = found {
+            // `SET NOT NULL` só existe à mão: o DSL não muda colunas (ADR 0420). O SQLite não o
+            // tem, então o `sql_for(Sqlite, ..)` fica de fora.
+            let by_hand: Vec<(Lint, String, String)> = match op {
+                Op::Sql { up, only, .. } if *only != Some(Dialect::Sqlite) => risky_alters(up)
+                    .into_iter()
+                    .filter(|(_, table)| !new_tables.contains(table.rsplit('.').next().unwrap_or(table)))
+                    .map(|(lint, table)| match lint {
+                        Lint::AddColumnRewrite => (
+                            lint,
+                            format!(
+                                "adicionar a `{table}` uma coluna com padrão volátil (como `gen_random_uuid()`), \
+                                 `serial`, `IDENTITY` ou `GENERATED .. STORED` reescreve a tabela inteira no \
+                                 PostgreSQL com ela travada (leituras e escritas esperam)"
+                            ),
+                            "adicione a coluna anulável, sem padrão ou com um padrão constante, que não reescreve; \
+                             preencha as linhas em lotes com uma migration de dados (`rors g data_migration`); e só \
+                             então ponha o padrão (`ALTER COLUMN .. SET DEFAULT`, que vale para as linhas novas) e o \
+                             `NOT NULL`; numa tabela pequena, aceite com \
+                             `m.allow(rors::record::Lint::AddColumnRewrite, \"motivo\")`"
+                                .to_owned(),
+                        ),
+                        Lint::AlterColumnType => (
+                            lint,
+                            format!(
+                                "`ALTER COLUMN .. TYPE` em `{table}` em geral reescreve a tabela e os índices no \
+                                 PostgreSQL com ela travada (leituras e escritas esperam), e a release anterior, que \
+                                 ainda roda durante o deploy, lê o tipo antigo"
+                            ),
+                            "troque o tipo em fases (expand/contract, docs/04 §4.11): uma coluna nova com o tipo \
+                             novo, gravada nas duas pelo `dual_write`, a cópia em lotes e a troca do campo; se a \
+                             conversão não reescreve a tabela (como `varchar(n)` para um `n` maior ou `text`), aceite \
+                             com `m.allow(rors::record::Lint::AlterColumnType, \"motivo\")`"
+                                .to_owned(),
+                        ),
+                        _ => (
+                            Lint::SetNotNull,
+                            format!(
+                                "`SET NOT NULL` em `{table}` trava a tabela no PostgreSQL enquanto confere todas as \
+                                 linhas (leituras e escritas esperam), e a migration falha se alguma tiver `NULL`"
+                            ),
+                            "no PostgreSQL 12 ou mais novo, em migrations separadas: `ADD CONSTRAINT .. CHECK (coluna \
+                             IS NOT NULL) NOT VALID`, depois `VALIDATE CONSTRAINT ..`, que confere as linhas sem \
+                             travar as escritas, e só então o `SET NOT NULL`, que usa a restrição validada sem varrer \
+                             a tabela; aceite esse último com `m.allow(rors::record::Lint::SetNotNull, \"motivo\")`"
+                                .to_owned(),
+                        ),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for (lint, message, fix) in found.into_iter().chain(by_hand) {
                 let mut item = finding(lint.id(), LintSeverity::Warning, message, fix);
                 if let Some((_, reason)) = migration.allows.iter().find(|(l, r)| *l == lint && !r.trim().is_empty()) {
                     item = item.allowed(reason.trim());
+                } else if let Op::DropColumn { table, column } = op
+                    && let Some(record) = contracts.get(&(table.as_str(), column.as_str()))
+                {
+                    item = item.allowed(&contract_reason(record, table, column));
                 }
                 findings.push(item);
             }
@@ -925,8 +1180,162 @@ mod tests {
     }
 
     #[test]
+    fn set_not_null_by_hand_on_an_existing_table_is_reported() {
+        fn tighten(m: &mut Migration) {
+            m.sql(
+                "-- SET NOT NULL num comentário não conta\n\
+                 ALTER TABLE products ALTER COLUMN name SET NOT NULL; \
+                 UPDATE products SET note = 'set not null'; \
+                 alter table if exists only public.\"Orders\" alter column total set  not\n null",
+                "ALTER TABLE products ALTER COLUMN name DROP NOT NULL",
+            );
+        }
+        fn accepted(m: &mut Migration) {
+            m.sql("ALTER TABLE products ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.allow(Lint::SetNotNull, "o CHECK foi validado na migration 3");
+        }
+        fn same_table(m: &mut Migration) {
+            m.create_table("tags", |t| {
+                t.string("name").nullable();
+            });
+            m.sql("ALTER TABLE tags ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.sql_for(Dialect::Sqlite, "ALTER TABLE products ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.sql("ALTER TABLE products DROP CONSTRAINT x; SELECT 'ALTER TABLE products SET NOT NULL'", "SELECT 1");
+        }
+        let findings = lint(
+            &[
+                def(1, "create_products", create),
+                def(2, "tighten", tighten),
+                def(3, "accepted", accepted),
+                def(4, "same_table", same_table),
+            ],
+            Dialect::Postgres,
+            &[],
+        );
+        assert_eq!(
+            rules(&findings),
+            [
+                ("2_tighten", "set_not_null", false),
+                ("2_tighten", "set_not_null", false),
+                ("3_accepted", "set_not_null", true)
+            ]
+        );
+        assert!(findings[0].message.contains("`SET NOT NULL` em `products` trava a tabela"), "{}", findings[0].message);
+        assert!(findings[1].message.contains("em `public.orders`"), "{}", findings[1].message);
+        assert!(findings[0].fix.contains("NOT VALID") && findings[0].fix.contains("VALIDATE CONSTRAINT"));
+        assert_eq!(findings[0].severity, LintSeverity::Warning);
+        assert_eq!(Lint::SetNotNull.id(), "set_not_null");
+    }
+
+    #[test]
+    fn a_column_type_change_by_hand_on_an_existing_table_is_reported() {
+        fn retype(m: &mut Migration) {
+            m.sql(
+                "ALTER TABLE products ALTER COLUMN stock TYPE bigint; \
+                 alter table orders alter total set data type numeric(12, 2); \
+                 ALTER TABLE carts ALTER type TYPE text USING type::text",
+                "SELECT 1",
+            );
+        }
+        fn accepted(m: &mut Migration) {
+            m.sql("ALTER TABLE products ALTER COLUMN name TYPE text, ALTER COLUMN name SET NOT NULL", "SELECT 1");
+            m.allow(Lint::AlterColumnType, "varchar para text não reescreve a tabela");
+        }
+        fn not_a_type_change(m: &mut Migration) {
+            m.create_table("tags", |t| {
+                t.string("name");
+            });
+            m.sql("ALTER TABLE tags ALTER COLUMN name TYPE text", "SELECT 1");
+            m.sql(
+                "ALTER TYPE mood ADD VALUE 'ok'; ALTER TABLE products ALTER COLUMN type SET DEFAULT 'a'; \
+                 ALTER TABLE products ADD COLUMN kind text; -- ALTER TABLE products ALTER x TYPE int",
+                "SELECT 1",
+            );
+        }
+        let findings = lint(
+            &[
+                def(1, "create_products", create),
+                def(2, "retype", retype),
+                def(3, "accepted", accepted),
+                def(4, "not_a_type_change", not_a_type_change),
+            ],
+            Dialect::Postgres,
+            &[],
+        );
+        assert_eq!(
+            rules(&findings),
+            [
+                ("2_retype", "alter_column_type", false),
+                ("2_retype", "alter_column_type", false),
+                ("2_retype", "alter_column_type", false),
+                ("3_accepted", "set_not_null", false),
+                ("3_accepted", "alter_column_type", true),
+            ]
+        );
+        assert!(findings[0].message.contains("em `products` em geral reescreve a tabela"), "{}", findings[0].message);
+        assert!(findings[1].message.contains("em `orders`"), "{}", findings[1].message);
+        assert!(findings[2].message.contains("em `carts`"), "{}", findings[2].message);
+        assert!(findings[0].fix.contains("dual_write") && findings[0].fix.contains("Lint::AlterColumnType"));
+        assert_eq!(Lint::AlterColumnType.id(), "alter_column_type");
+    }
+
+    #[test]
+    fn adding_a_column_that_fills_every_row_is_reported() {
+        fn rewrites(m: &mut Migration) {
+            m.sql("ALTER TABLE products ADD COLUMN public_id uuid NOT NULL DEFAULT gen_random_uuid()", "SELECT 1");
+            m.sql("alter table orders add column if not exists seq bigserial", "SELECT 1");
+            m.sql("ALTER TABLE carts ADD n int GENERATED ALWAYS AS IDENTITY", "SELECT 1");
+            m.sql("ALTER TABLE lines ADD total numeric GENERATED ALWAYS AS (qty * price) STORED", "SELECT 1");
+            m.sql("ALTER TABLE tags ADD COLUMN a int, ADD COLUMN at timestamptz DEFAULT clock_timestamp()", "SELECT 1");
+        }
+        fn safe(m: &mut Migration) {
+            m.sql(
+                "ALTER TABLE products ADD COLUMN note text DEFAULT 'random()'; \
+                 ALTER TABLE products ADD COLUMN created timestamptz NOT NULL DEFAULT now(); \
+                 ALTER TABLE products ADD COLUMN serial_number text; \
+                 ALTER TABLE products ADD CONSTRAINT c CHECK (random() > 0); \
+                 ALTER TABLE products ADD COLUMN a int, ALTER COLUMN b SET DEFAULT gen_random_uuid(); \
+                 ALTER TABLE products ALTER COLUMN id SET DEFAULT nextval('s')",
+                "SELECT 1",
+            );
+        }
+        fn accepted(m: &mut Migration) {
+            m.sql("ALTER TABLE products ADD COLUMN token uuid DEFAULT gen_random_uuid()", "SELECT 1");
+            m.allow(Lint::AddColumnRewrite, "a tabela tem 200 linhas");
+        }
+        let findings = lint(
+            &[
+                def(1, "create_products", create),
+                def(2, "rewrites", rewrites),
+                def(3, "safe", safe),
+                def(4, "accepted", accepted),
+            ],
+            Dialect::Postgres,
+            &[],
+        );
+        let tables: Vec<_> = findings.iter().map(|f| (f.rule.as_str(), f.allowed.is_some())).collect();
+        assert_eq!(
+            tables,
+            [
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", false),
+                ("add_column_rewrite", true),
+            ],
+            "{findings:#?}"
+        );
+        for (finding, table) in findings.iter().zip(["products", "orders", "carts", "lines", "tags"]) {
+            assert!(finding.message.contains(&format!("adicionar a `{table}`")), "{}", finding.message);
+        }
+        assert!(findings[0].fix.contains("data_migration") && findings[0].fix.contains("Lint::AddColumnRewrite"));
+        assert_eq!(Lint::AddColumnRewrite.id(), "add_column_rewrite");
+    }
+
+    #[test]
     fn a_table_created_in_the_same_migration_is_safe_to_change() {
-        assert!(lint(&[def(1, "create_products", create)], Dialect::Sqlite).is_empty());
+        assert!(lint(&[def(1, "create_products", create)], Dialect::Sqlite, &[]).is_empty());
     }
 
     #[test]
@@ -943,7 +1352,8 @@ mod tests {
             m.rename_table("products", "items");
             m.drop_table("legacy");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "change_products", change)], Dialect::Postgres);
+        let findings =
+            lint(&[def(1, "create_products", create), def(2, "change_products", change)], Dialect::Postgres, &[]);
         assert_eq!(
             rules(&findings),
             [
@@ -1211,6 +1621,13 @@ mod tests {
     }
 
     #[test]
+    fn a_uuid_field_fits_only_a_uuid_column() {
+        let kind = FieldKind::of("Option<rors::record::Uuid>").expect("o lint conhece o `Uuid` (ADR 0417)");
+        assert_eq!((kind.fit(ColumnType::Uuid), kind.fit(ColumnType::String)), (Fit::Fits, Fit::Mismatch));
+        assert_eq!(kind.dsl(), "t.uuid(..)");
+    }
+
+    #[test]
     fn a_dual_write_column_needs_the_type_of_the_field() {
         fn add_columns(m: &mut Migration) {
             m.alter_table("products", |t| {
@@ -1285,6 +1702,39 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_deprecated_column_is_the_accepted_contract() {
+        fn contract(m: &mut Migration) {
+            m.drop_column("products", "sku");
+            m.drop_column("products", "name");
+        }
+        fn explicit(m: &mut Migration) {
+            m.drop_column("products", "quantity");
+            m.allow(Lint::DropColumn, "motivo da migration");
+        }
+        let migrations =
+            [def(1, "create_products", create), def(2, "contract", contract), def(3, "explicit", explicit)];
+        let mut record = product(&[("id", "ProductId")]);
+        record.deprecated_columns = &["sku", "quantity"];
+        let mut other = product(&[("id", "ProductId")]);
+        other.table = "orders";
+        other.deprecated_columns = &["name"];
+        let findings = lint(&migrations, Dialect::Sqlite, &[&record, &other]);
+        let drops: Vec<_> = findings.iter().filter(|f| f.rule == "drop_column").collect();
+        assert_eq!(drops.len(), 3, "{findings:?}");
+        let reason = drops[0].allowed.as_deref().expect("a coluna marcada sai aceita");
+        assert!(reason.contains("contract do expand/contract"), "{reason}");
+        assert!(reason.contains("`Product` (src/catalog/records.rs:1) marca `products.sku`"), "{reason}");
+        assert!(drops[1].is_open(), "`products.name` só é marcada em outra tabela: {:?}", drops[1]);
+        assert_eq!(drops[2].allowed.as_deref(), Some("motivo da migration"), "o `allow` da migration vence");
+        assert!(
+            lint(&migrations, Dialect::Sqlite, &[])
+                .iter()
+                .filter(|f| f.rule == "drop_column")
+                .all(|f| { f.migration != "2_contract" || f.is_open() })
+        );
+    }
+
+    #[test]
     fn a_deprecated_column_must_accept_inserts_without_it_and_exist() {
         fn add_level(m: &mut Migration) {
             m.alter_table("products", |t| {
@@ -1338,9 +1788,10 @@ mod tests {
             m.add_index_concurrently("products", &["name"]);
             m.drop_column("products", "stock");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres);
+        let findings =
+            lint(&[def(1, "create_products", create), def(2, "index_name", concurrent)], Dialect::Postgres, &[]);
         assert!(findings.is_empty(), "{findings:?}");
-        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres);
+        let findings = lint(&[def(1, "create_products", create), def(2, "mixed", mixed)], Dialect::Postgres, &[]);
         assert_eq!(rules(&findings).first().map(|r| r.1), Some("invalid_definition"));
         assert!(findings.first().unwrap().message.contains("sozinho"));
     }
@@ -1353,7 +1804,7 @@ mod tests {
             m.drop_column("products", "stock");
             m.rename_column("products", "name", "title");
         }
-        let findings = lint(&[def(1, "create_products", create), def(2, "cleanup", allowed)], Dialect::Sqlite);
+        let findings = lint(&[def(1, "create_products", create), def(2, "cleanup", allowed)], Dialect::Sqlite, &[]);
         assert_eq!(
             rules(&findings),
             [

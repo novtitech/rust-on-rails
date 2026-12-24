@@ -16,18 +16,21 @@
 //! }
 //! ```
 
-pub use rors_core::{Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorKind, HumanDuration, Services, config};
+pub use rors_core::{
+    Config, ConfigError, ConfigLoader, Ctx, ErrorClass, ErrorCode, ErrorKind, HumanDuration, Services, config,
+};
 pub use rors_macros::{Contract, RedactedDebug, action, locales, t};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use rors_macros::{data_migration, migration, schema, sql};
 pub use rors_web::{
     Accept, Accepted, ActionKind, App, AppBuilder, AppError, Authenticated, BearerToken, Body, BootError,
-    BootHookError, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag, EventReceiver,
-    EventSender, EventStream, FieldErrors, Fields, Filter, FilterList, Flash, FlashMessages, Headers, HttpMethod,
-    IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
-    MAX_LAST_EVENT_ID_BYTES, MaybeCurrent, Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query,
-    RequestId, ResolveTenant, Result, RouteDeprecation, RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse,
-    SseEvent, TraceContext, TypeScriptFile, Validation, Webhook, WebhookSource, run, testing,
+    BootHookError, ByteRange, ClientIp, Cookie, Cookies, Created, CspNonce, CsrfField, Current, Download, ETag,
+    EventReceiver, EventSender, EventStream, FieldErrors, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
+    HttpMethod, IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MAX_BEARER_TOKEN_BYTES,
+    MAX_LAST_EVENT_ID_BYTES, MAX_PARTS, MAX_TEXT_PART_BYTES, MaybeCurrent, Multipart, Negotiate, NoContent, Page,
+    PageLinks, Part, PartialReload, Path, Query, RangeResolution, RequestId, ResolveTenant, Result, RouteDeprecation,
+    RouteInfo, RouteTable, SeedError, Session, Sorting, Sparse, SseEvent, TraceContext, TypeScriptFile, Validation,
+    Webhook, WebhookSource, run, tenant_subdomain, testing,
 };
 pub use rors_web::{ChunkReceiver, ChunkSender, StreamBody};
 
@@ -61,6 +64,11 @@ pub mod idempotency {
 /// assinatura, e os ids das entregas ficam num [`WebhookDeliveries`](webhook::WebhookDeliveries):
 /// em memória por padrão, ou na tabela `rors_webhook_deliveries` com `.database()` e
 /// `web.webhook_deliveries = "database"`.
+///
+/// Webhooks enviados (ADR 0426): [`OutgoingWebhook`](webhook::OutgoingWebhook) com
+/// `deliver_later` enfileira um `POST` assinado para um destino de `[outgoing_webhooks.<nome>]`,
+/// entregue pelo job [`DeliverWebhook`](webhook::DeliverWebhook) com novas tentativas e recusa de
+/// endereços que não são públicos.
 pub mod webhook {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use rors_auth::{DbWebhookDeliveries, WEBHOOK_DELIVERIES_TABLE, WebhookTxExt, create_webhook_deliveries_table};
@@ -68,6 +76,8 @@ pub mod webhook {
         DeliveriesFuture, MAX_EVENT_ID_BYTES, MAX_REMEMBERED_DELIVERIES, MAX_SIGNATURE_HEADER_BYTES, MAX_SIGNATURES,
         MemoryDeliveries, WebhookDeliveries, WebhookDeliveriesError, check_event_id, sign,
     };
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_webhooks::{DeliverWebhook, MAX_BODY_BYTES as MAX_OUTGOING_BODY_BYTES, OutgoingWebhook, WebhookError};
 }
 
 pub use axum;
@@ -251,15 +261,15 @@ pub mod record {
         AUDITS_TABLE, Aggregate, AggregateOrder, Assign, Batches, BelongsTo, BelongsToPoly, Changeset, Column,
         ColumnDef, ColumnType, Columns, CtxDbExt, CursorKey, CursorPage, DataMigrationInfo, DataMigrator, DataStep,
         Date, Db, DbEnum, DbError, DefaultValue, Dialect, Executor, Expr, FieldType, Filtered, FromRow, HasMany,
-        HasManyThrough, HasOne, Having, Id, Item, Join2Column, Join2Filter, Join2Order, Join2Projection, JoinColumn,
-        JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery, JoinSelectOrder,
-        JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, Json, LimitPer, Lint, Load,
-        MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand, Order,
-        Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References, Schema,
-        SelectOrder, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx, TypedColumn,
-        Upsert, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct, count_star,
-        create_audits_table, dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx, sum,
-        tenant,
+        HasManyThrough, HasOne, Having, Id, Isolation, Item, Join2Column, Join2Filter, Join2Order, Join2Projection,
+        JoinColumn, JoinFilter, JoinGroup, JoinHaving, JoinItem, JoinLoad, JoinOrder, JoinProjection, JoinQuery,
+        JoinSelectOrder, JoinVia, JoinWithQuery, Joined, Joined2, Joined2Select, JoinedSelect, Json, LimitPer, Lint,
+        Load, MAX_PAGE_SIZE, ManyToMany, Migration, Migrator, Nest, OnBase, OnDelete, OnJoined, OnSecond, Operand,
+        Order, Over, Paginated, ParseError, PolyTarget, Projection, QueryOf, QueryOrder, Ranking, Record, References,
+        Schema, SelectOrder, Selected, Sort, Sql, SqlType, TableBuilder, TableDef, Then, Timestamp, ToParam, Tx,
+        TypedColumn, Upsert, Uuid, Window, With, WithQuery, WritesNested, audit, avg, count, count_distinct,
+        count_star, create_audits_table, dense_rank, max, min, order_by, partition_by, preload, rank, row_number, sqlx,
+        sum, tenant,
     };
 
     /// `.database()` em [`AppBuilder`](crate::AppBuilder): conecta o banco da seção `[database]`.
@@ -440,6 +450,76 @@ pub mod mailer {
     }
 }
 
+/// Arquivos guardados pela aplicação (ADR 0431): `.storage()` no boot, `ctx.storage()` nas
+/// actions e nos jobs, chaves validadas e os serviços `disk` e `memory`.
+///
+/// ```ignore
+/// use rors::storage::{CtxStorageExt as _, StorageKey};
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).storage()
+/// }
+///
+/// let key = StorageKey::generate("relatorios")?;
+/// ctx.storage().put(&key, csv.into_bytes()).await?;
+/// ```
+pub mod storage {
+    pub use rors_storage::{
+        CtxStorageExt, DirectUpload, FileKind, Listing, MAX_KEY_BYTES, MAX_LIST_PAGE, MAX_LIST_SCAN,
+        MAX_OBJECT_BYTES_LIMIT, ObjectStream, Storage, StorageError, StorageKey, StoredEntry, StoredFile, Upload,
+        UploadConfirmation, UploadRequest,
+    };
+
+    /// `.storage()` em [`AppBuilder`](crate::AppBuilder): registra o serviço de arquivos.
+    pub trait StorageExt: Sized {
+        /// Confere `[storage]` no boot, cria a pasta do `disk` e registra o [`Storage`] para
+        /// `ctx.storage()`. Configuração inválida impede o boot (`RORS-STOR-001`).
+        fn storage(self) -> Self;
+    }
+
+    impl StorageExt for crate::AppBuilder {
+        fn storage(self) -> Self {
+            self.on_boot(rors_storage::install)
+        }
+    }
+}
+
+/// Cache de valores da aplicação (ADR 0462): `.cache()` no `App::builder()` e `ctx.cache()`
+/// nas actions e nos jobs, com valores em JSON e prazo, no serviço `memory` ou `null`.
+///
+/// ```ignore
+/// use rors::prelude::*;
+///
+/// pub fn app() -> rors::AppBuilder {
+///     rors::App::builder().root(rors::project_root!()).cache()
+/// }
+///
+/// let total: u64 = ctx
+///     .cache()
+///     .fetch("produtos:total", std::time::Duration::from_secs(60), || async {
+///         Ok::<_, AppError>(Product::query().count(&ctx.db()).await?)
+///     })
+///     .await?;
+/// ```
+pub mod cache {
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub use rors_cache::{CACHE_TABLE, create_cache_table};
+    pub use rors_cache::{Cache, CacheError, CtxCacheExt, MAX_KEY_BYTES, MAX_TTL};
+
+    /// `.cache()` em [`AppBuilder`](crate::AppBuilder): registra o cache.
+    pub trait CacheExt: Sized {
+        /// Confere `[cache]` no boot e registra o [`Cache`] para `ctx.cache()`. Configuração
+        /// inválida impede o boot (`RORS-CACHE-001`).
+        fn cache(self) -> Self;
+    }
+
+    impl CacheExt for crate::AppBuilder {
+        fn cache(self) -> Self {
+            self.on_boot(rors_cache::install)
+        }
+    }
+}
+
 /// I18n com [Project Fluent](https://projectfluent.org) (ADR 0026): mensagens em
 /// `config/locales/<idioma>/*.ftl`, embutidas no binário e conferidas na compilação.
 ///
@@ -508,6 +588,7 @@ pub mod html {
 /// Importações do dia a dia.
 pub mod prelude {
     pub use crate::auth::{CtxPasswordsExt as _, PasswordsExt as _};
+    pub use crate::cache::{CacheExt as _, CtxCacheExt as _};
     pub use crate::i18n::{CtxI18nExt as _, I18nExt as _, Locale};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::jobs::{Job, JobError, JobsExt as _, Perform, subscriber};
@@ -515,15 +596,16 @@ pub mod prelude {
     pub use crate::policy::{Decision, Permission, Permissions};
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::policy::{Load, Policy};
+    pub use crate::storage::{CtxStorageExt as _, StorageExt as _, StorageKey};
     pub use crate::t;
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::webhook::WebhookTxExt as _;
     pub use crate::{
-        Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ClientIp, Contract, Cookie, Cookies,
-        Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages, Headers,
-        IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Negotiate,
-        NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, ResolveTenant, Result,
-        Session, Sorting, Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
+        Accept, Accepted, App, AppError, Authenticated, BearerToken, Body, ByteRange, ClientIp, Contract, Cookie,
+        Cookies, Created, Ctx, Current, Download, ETag, EventStream, Fields, Filter, FilterList, Flash, FlashMessages,
+        Headers, IdempotencyKey, IfMatch, IfUnmodifiedSince, Json, LastEventId, LastModified, MaybeCurrent, Multipart,
+        Negotiate, NoContent, Page, PageLinks, PartialReload, Path, Query, RedactedDebug, RequestId, ResolveTenant,
+        Result, Session, Sorting, Sparse, SseEvent, StreamBody, TraceContext, Validation, action, authorize,
     };
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub use crate::{
@@ -535,7 +617,7 @@ pub mod prelude {
         sql,
     };
     pub use axum::http::StatusCode;
-    pub use axum::response::{Html, IntoResponse, Redirect};
+    pub use axum::response::{Html, IntoResponse, Redirect, Response};
     pub use std::sync::Arc;
 }
 

@@ -26,6 +26,18 @@ pub async fn image() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/png")], vec![0_u8; 4096])
 }
 
+/// O mesmo relatório, numa action que não quer gzip (ADR 0406).
+#[action(GET "/compression/plain", name = "compression.plain", compress = false)]
+pub async fn plain_report() -> Json<Vec<String>> {
+    Json((0..100).map(|i| format!("linha {i} do relatório de vendas")).collect())
+}
+
+/// Um erro grande da mesma forma: a marca vale também nas respostas de erro da action.
+#[action(GET "/compression/plain-error", name = "compression.plain_error", compress = false)]
+pub async fn plain_error() -> Result<String> {
+    Err(AppError::bad_request("x".repeat(4096)))
+}
+
 #[action(GET "/compression/raw", name = "compression.raw")]
 pub async fn raw() -> impl IntoResponse {
     ([(header::CACHE_CONTROL, "no-transform")], "texto ".repeat(500))
@@ -109,4 +121,20 @@ async fn compression_can_be_turned_off() {
     let response = app.request(get("/compression/report", "gzip")).await.assert_status(StatusCode::OK);
     assert_eq!(response.header("content-encoding"), None);
     assert!(!varies_on_encoding(&response));
+}
+
+#[tokio::test]
+async fn an_action_with_compress_false_is_never_gzipped() {
+    let app = TestApp::new(hello::app());
+    let compressed = app.request(get("/compression/report", "gzip")).await.assert_status(StatusCode::OK);
+    assert_eq!(compressed.header("content-encoding"), Some("gzip"), "a mesma resposta sem a marca é comprimida");
+
+    let plain = app.request(get("/compression/plain", "gzip")).await.assert_status(StatusCode::OK);
+    assert_eq!(plain.header("content-encoding"), None);
+    assert!(!varies_on_encoding(&plain), "sem compressão possível, sem `Vary`");
+    let lines: Vec<String> = plain.json();
+    assert_eq!(lines.len(), 100);
+
+    let error = app.request(get("/compression/plain-error", "gzip")).await.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(error.header("content-encoding"), None);
 }

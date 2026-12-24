@@ -30,4 +30,4 @@ O `jobs status` conta os jobs de cada fila: prontos, agendados, rodando e falhos
 
 ## Fora deste incremento
 
-- O painel `/_rors` filtrado por tenant.
+- O painel `/_rors` filtrado por tenant (chegou no [ADR 0401](0401-painel-de-jobs-por-tenant.md)).

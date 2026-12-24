@@ -17,6 +17,12 @@ use time::{Month, OffsetDateTime, UtcOffset};
 #[error("{0}")]
 pub struct ParseError(String);
 
+impl ParseError {
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
+
 /// Instante em UTC entre os anos 0000 e 9999, com precisão de microssegundos (a do
 /// PostgreSQL), igual nos dois dialetos.
 ///

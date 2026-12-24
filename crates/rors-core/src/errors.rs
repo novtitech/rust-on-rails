@@ -99,6 +99,18 @@ catalog! {
         "Guarde na sessão só identificadores e preferências pequenas; dados maiores ficam no banco, referenciados pelo id.";
     "RORS-AUTH-008", "docs/09-seguranca.md", "O gerador de números aleatórios do sistema operacional falhou ao criar um token.",
         "Confira se o processo tem acesso à fonte de aleatoriedade do sistema (`getrandom`, `/dev/urandom`); o token não é gerado e a operação falha fechada.";
+    "RORS-CACHE-001", "docs/03-arquitetura-interna.md", "`[cache]` inválida: `store` fora de `memory` e `null`, `max_entries` fora de 1 a 10 milhões ou `max_value_bytes` fora de 1 byte a 64 MiB; a aplicação não sobe.",
+        "Use `cache.store = \"memory\"` (ou `\"null\"` para desligar) e limites dentro da faixa; `rors config explain cache.store` mostra cada chave.";
+    "RORS-CACHE-002", "docs/03-arquitetura-interna.md", "Chave de cache inválida: vazia, acima de 250 bytes ou com caracteres de controle.",
+        "Monte a chave com partes curtas e estáveis (`produtos:42:resumo`); para entrada longa do usuário, use um hash dela na chave, não o texto.";
+    "RORS-CACHE-003", "docs/03-arquitetura-interna.md", "Valor que não vira JSON, ou maior que `cache.max_value_bytes` depois de convertido.",
+        "Guarde no cache só dados pequenos e serializáveis (o resultado de uma consulta, não o arquivo); aumente `cache.max_value_bytes` se o limite for baixo para o caso.";
+    "RORS-CACHE-004", "docs/03-arquitetura-interna.md", "O valor guardado não corresponde ao tipo pedido no `get` (a mesma chave usada para tipos diferentes, ou o tipo mudou num deploy).",
+        "Use uma chave por tipo e inclua uma versão nela (`produtos:v2:42`) quando o formato mudar; o valor antigo vence pelo prazo.";
+    "RORS-CACHE-005", "docs/03-arquitetura-interna.md", "`ctx.cache()` chamado numa aplicação sem o cache.",
+        "Chame `.cache()` em `App::builder()` (com `[cache]` na configuração, ou os padrões).";
+    "RORS-CACHE-006", "docs/03-arquitetura-interna.md", "O serviço do cache falhou ao ler, guardar ou apagar um valor (no `database`, o banco fora do ar ou sem a tabela `rors_cache`).",
+        "Crie a tabela numa migration com `rors::cache::create_cache_table(m)` e rode `db migrate`; confira a conexão com `rors doctor`. O `fetch` não falha por isso: calcula o valor e registra a falha no log.";
     "RORS-CFG-001", "docs/17-configuracao-e-modularidade.md", "Chave de configuração desconhecida.",
         "Corrija o nome (a mensagem sugere o mais próximo) ou consulte `rors config explain <chave>`.";
     "RORS-CFG-002", "docs/17-configuracao-e-modularidade.md", "Valor de configuração inválido (tipo ou faixa).",
@@ -217,8 +229,20 @@ catalog! {
         "Tire a coluna do tenant do changeset (o tenant do escopo é usado na inclusão) ou faça a escrita dentro de `tenant::with_tenant` do tenant certo.";
     "RORS-DB-046", "docs/04-camada-de-dados.md", "Aviso do `check tenant`: há Records com `#[record(tenant = \"..\")]`, mas nenhum resolvedor de tenant em `App::builder()`; as actions rodam sem escopo de tenant.",
         "Implemente `ResolveTenant` e ligue-o com `.tenant::<T>()` em `App::builder()`. Se o app abre o escopo à mão (`rors::record::tenant::with_tenant`), o aviso pode ser ignorado.";
+    "RORS-DB-047", "docs/04-camada-de-dados.md", "A transação conflitou com outra simultânea e foi desfeita pelo banco: `could not serialize access` ou *deadlock* no PostgreSQL, `SQLITE_BUSY` no SQLite. A action responde `409`.",
+        "Repita a operação inteira numa transação nova: `db.transaction_with_retry(Isolation::Serializable, 3, async |tx| { … })` repete sozinho. No SQLite, que grava uma transação por vez e espera até 5 s pela vez, encurte as transações de escrita longas.";
     "RORS-GEN-501", "docs/07-cli.md", "Action gerada por `rors generate action` e ainda não implementada (`501`).",
         "Implemente o corpo da action e remova o erro gerado.";
+    "RORS-HOOK-001", "docs/08-sistema-web.md", "Webhook enviado a um destino sem `[outgoing_webhooks.<nome>]` na configuração: o `deliver_later` não enfileirou, ou o job `rors.DeliverWebhook` não achou o destino.",
+        "Declare o destino com `RORS__OUTGOING_WEBHOOKS__<NOME>__URL` e `RORS__OUTGOING_WEBHOOKS__<NOME>__SECRET`, ou use o nome de um destino que existe.";
+    "RORS-HOOK-002", "docs/08-sistema-web.md", "O host da URL do destino resolve para loopback, rede privada, link-local ou outro endereço que não é público; a entrega foi recusada sem conectar (contra SSRF).",
+        "Use a URL pública de quem recebe. Para um destino interno conhecido, ou um servidor local nos testes, ligue `outgoing_webhooks.<nome>.allow_private_networks = true`; link-local e os metadados de nuvem (`169.254.169.254`) são recusados mesmo assim.";
+    "RORS-HOOK-003", "docs/08-sistema-web.md", "A tentativa de entrega do webhook falhou: o host não resolveu, a conexão ou o TLS falharam, o prazo (`outgoing_webhooks.<nome>.timeout`) estourou ou quem recebe respondeu fora de 2xx (redirecionamentos não são seguidos).",
+        "O job tenta de novo sozinho. Confira se quem recebe está no ar e responde 2xx, e veja o status no erro do job (`jobs failed` ou o painel `/_rors`).";
+    "RORS-HOOK-004", "docs/08-sistema-web.md", "Webhook inválido: evento fora de `[a-z0-9_.-]` (até 64), destino com nome inválido ou corpo JSON acima de 32 KiB.",
+        "Use um evento como `order.paid` e mande no corpo só o necessário (ids e o estado), não arquivos inteiros.";
+    "RORS-HOOK-005", "docs/08-sistema-web.md", "Aviso no boot, fora de `development` e `test`: um destino de webhook enviado tem `allow_private_networks = true`, e por isso aceita loopback e redes privadas. O registro vai ao log de auditoria (`rors.audit`) com o nome do destino, sem a URL.",
+        "Confirme que o destino é um serviço interno conhecido. Se não for, desligue `outgoing_webhooks.<nome>.allow_private_networks` e use a URL pública de quem recebe. Link-local e os metadados de nuvem continuam recusados de qualquer forma.";
     "RORS-I18N-001", "docs/03-arquitetura-interna.md", "I18n sem idiomas: nenhum `.ftl` em `config/locales/<idioma>/`, pasta que não é um identificador de idioma, `i18n.default_locale` sem pasta ou `i18n.query_param`/`i18n.session_key` com caracteres que pedem escape; a aplicação não sobe.",
         "Crie `config/locales/<idioma>/app.ftl` (por exemplo, `config/locales/pt-BR/app.ftl`) e use em `i18n.default_locale` um dos idiomas que existem.";
     "RORS-I18N-002", "docs/03-arquitetura-interna.md", "Arquivo `.ftl` com erro de sintaxe Fluent, ou mensagem definida duas vezes no mesmo idioma.",
@@ -303,6 +327,8 @@ catalog! {
         "Aplique `authorize!(sua_policy(..))?;` no corpo da action; se ela não decide acesso a dados de terceiros (login, cadastro, contato), declare `#[action(POST \"/caminho\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-021", "docs/09-seguranca.md", "Acesso negado por uma policy (`403`).",
         "A policy chamada por `authorize!` negou o acesso; o motivo está no log (alvo `rors.policy`). Confira quem está logado e a regra da policy.";
+    "RORS-SEC-022", "docs/09-seguranca.md", "Leitura por `{id}` sem decisão de acesso (`check authz` com `security.authz.reads_by_id = \"deny\"`): a action não usa `Load<R, P>` nem `authorize!(..)?;` e não declarou `skip_authz`.",
+        "Leia o registro pelo escopo da policy com `Load<Record, Policy>`, aplique `authorize!(..)?;` ou, se o registro é público, declare `#[action(GET \"/caminho/{id}\", skip_authz = \"motivo\")]`.";
     "RORS-SEC-030", "docs/09-seguranca.md", "Algoritmo depreciado no código do app (`check crypto`): SHA-1, MD5 ou AES-CBC sem MAC.",
         "Use SHA-256 ou mais para hash, HMAC-SHA-256 para MAC e um AEAD (AES-GCM, ChaCha20-Poly1305) para cifrar; se um parceiro exige o legado, escreva `// rors:allow-crypto: <motivo>` na linha.";
     "RORS-SEC-031", "docs/09-seguranca.md", "Geração de uma chave RSA ou ECDSA nova no código do app (`check crypto`): vulnerável a um computador quântico.",
@@ -325,6 +351,20 @@ catalog! {
         "Use o tipo de campo da coluna (Text → String/&str, Integer/BigInt → inteiros ou Id<T>, Timestamp…).";
     "RORS-SQL-008", "docs/04-camada-de-dados.md", "O banco recusou preparar uma consulta `sql!` (`check sql`): tabela ou coluna que não existem nele, função ou tipo que ele não conhece.",
         "Aplique as migrations (`rors db migrate`) no banco conferido e ajuste o SQL ao dialeto dele; a mensagem do banco diz o que faltou.";
+    "RORS-STOR-001", "docs/03-arquitetura-interna.md", "`[storage]` inválida: `service` fora de `disk`, `s3` e `memory`, `memory` fora de `development` e `test`, `root` vazia ou com `..`, pasta que o boot não consegue criar, `max_object_bytes` fora de 1 byte a 5 GiB ou `[storage.s3]` inválida (bucket, região, credenciais, endpoint, `timeout` ou `part_size`); a aplicação não sobe.",
+        "Use `storage.service = \"disk\"` com `storage.root` apontando para uma pasta gravável (um volume em produção) e um `max_object_bytes` dentro da faixa. No `s3`, confira `storage.s3.bucket`, `region`, as credenciais por `RORS__STORAGE__S3__…`, o `endpoint` (`https://`, sem caminho nem usuário), o `timeout` e o `part_size`; a mensagem diz qual está errada.";
+    "RORS-STOR-002", "docs/03-arquitetura-interna.md", "Chave de arquivo inválida: vazia, acima de 512 bytes, com `/` no começo ou no fim, `//`, um segmento `.` ou `..`, o prefixo reservado `.rors` ou caracteres fora de letras ASCII, dígitos, `.`, `_` e `-`.",
+        "Monte a chave com `StorageKey::generate(\"avatars\")` ou com segmentos seguros (`avatars/42.png`); nunca use o nome de arquivo enviado pelo usuário como chave.";
+    "RORS-STOR-003", "docs/03-arquitetura-interna.md", "Arquivo maior que `storage.max_object_bytes`: o `put` recusou antes de gravar, o `put_stream` parou no pedaço que passou do limite sem gravar nada, ou o `get` achou um arquivo acima do limite.",
+        "Recuse o arquivo na action com uma mensagem ao usuário, ou aumente `storage.max_object_bytes` se o limite for baixo para o caso.";
+    "RORS-STOR-004", "docs/03-arquitetura-interna.md", "O serviço de arquivos falhou ao gravar, ler, apagar ou listar (disco cheio, permissão, pasta removida, bucket que recusou), ou a listagem do `disk` passou de 1 milhão de entradas.",
+        "Confira o espaço e as permissões da pasta `storage.root` (ou o bucket e as credenciais no `s3`); o erro diz a chave ou o prefixo, nunca o caminho no disco. Uma pasta enorme no `disk`: liste por prefixos menores.";
+    "RORS-STOR-005", "docs/03-arquitetura-interna.md", "`ctx.storage()` chamado numa aplicação sem o serviço de arquivos.",
+        "Chame `.storage()` em `App::builder()` (com `[storage]` na configuração, ou os padrões).";
+    "RORS-STOR-006", "docs/03-arquitetura-interna.md", "A origem dos pedaços de `put_stream` falhou antes do fim (por exemplo, o cliente desconectou no meio do upload); nada foi gravado e o arquivo anterior continua.",
+        "Peça ao cliente para reenviar; a causa fica em `Error::source` para o log, fora da mensagem.";
+    "RORS-STOR-007", "docs/03-arquitetura-interna.md", "`Storage::presigned_download` pedido com um prazo fora de 1 segundo a 7 dias, o máximo da assinatura do S3 pela consulta.",
+        "Use o menor prazo que funciona (minutos, para um download); para um link mais longo, sirva o arquivo pela action com `download` ou `download_range`.";
     "RORS-TLS-001", "docs/09-seguranca.md", "Certificado ou chave de `[server.tls]` ilegível, sem conteúdo PEM válido ou que não combinam; a aplicação não sobe.",
         "Confira os caminhos de `server.tls.cert` e `server.tls.key` (relativos à raiz do projeto), se a cadeia está em PEM com o certificado do servidor primeiro e se a chave é a desse certificado (PKCS#8, PKCS#1 ou SEC1).";
     "RORS-TLS-002", "docs/09-seguranca.md", "`[server.tls]` definido, mas o binário foi compilado sem HTTPS; a aplicação não sobe.",
@@ -371,6 +411,8 @@ catalog! {
         "Declare a fonte com `[webhooks.<nome>]` no `rors.toml` e o segredo em `RORS__WEBHOOKS__<NOME>__SECRET`, com o mesmo `<nome>` do `WebhookSource::NAME`.";
     "RORS-WEB-012", "docs/08-sistema-web.md", "O registro das entregas de webhook já recebidas (`web.webhook_deliveries`) não respondeu em `Webhook::first_delivery` (`503`).",
         "Quem envia tenta de novo. No servidor, confira o log (`rors.webhook`), a conexão com o banco e se a migration com `rors::webhook::create_webhook_deliveries_table` foi aplicada.";
+    "RORS-WEB-013", "docs/04-camada-de-dados.md", "`rors::tenant_subdomain` com `app.url` vazia ou com um IP como host: não há domínio para ler o subdomínio do tenant (`500`).",
+        "Defina `app.url` com o domínio da aplicação (`RORS__APP__URL=https://loja.com`); em desenvolvimento, `http://localhost:3000` aceita `acme.localhost:3000`.";
     "RORS-WEB-400", "docs/08-sistema-web.md", "Requisição malformada (`400`).",
         "Confira o JSON, a query string e os parâmetros de path enviados.";
     "RORS-WEB-401", "docs/08-sistema-web.md", "Não autenticado (`401`).",

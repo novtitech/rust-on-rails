@@ -8,7 +8,7 @@ use rors_core::ErrorClass;
 use crate::error::DbError;
 use crate::record::exec::Executor;
 use crate::record::value::{FieldType, Param, Row};
-use crate::record::{Date, Id, Timestamp};
+use crate::record::{Date, Id, Timestamp, Uuid};
 
 /// Tipo que pode ser montado a partir de uma linha do banco: todo Record e todo struct com
 /// `#[derive(Row)]`.
@@ -154,7 +154,7 @@ fn error(err: sqlx::Error) -> DbError {
 /// Valor que pode ser parâmetro de `sql!`: os tipos de campo, `&str` e `&[u8]`.
 #[diagnostic::on_unimplemented(
     message = "[RORS-SQL-007] `{Self}` não pode ser parâmetro de `sql!`",
-    label = "use um valor de tipo de campo (String, &str, inteiros, f64, bool, Timestamp, Date, Id<T>, Option<T>)"
+    label = "use um valor de tipo de campo (String, &str, inteiros, f64, bool, Timestamp, Date, Uuid, Id<T>, Option<T>)"
 )]
 pub trait ToParam {
     #[doc(hidden)]
@@ -171,7 +171,7 @@ macro_rules! to_param {
     )*};
 }
 
-to_param!(bool, i16, i32, i64, f32, f64, String, Vec<u8>, Timestamp, Date);
+to_param!(bool, i16, i32, i64, f32, f64, String, Vec<u8>, Timestamp, Date, Uuid);
 
 impl<T: 'static> ToParam for Id<T> {
     fn to_param(&self) -> Param {
@@ -230,7 +230,7 @@ pub mod types {
     message = "[RORS-SQL-007] `{Self}` não combina com uma coluna `{M}` do `db/schema.rs`",
     label = "tipo do parâmetro incompatível com a coluna",
     note = "Text aceita String/&str; Integer/BigInt aceitam inteiros e Id<T>; Float aceita f32/f64; \
-            Bool aceita bool; Timestamp e Date aceitam os tipos do RoRs; Option<T> vale onde T vale"
+            Bool aceita bool; Timestamp, Date e Uuid aceitam os tipos do RoRs; Option<T> vale onde T vale"
 )]
 #[doc(hidden)]
 pub trait BindTo<M> {}
@@ -250,6 +250,9 @@ bind_to!(Text: String, str);
 bind_to!(Json: String, str);
 bind_to!(Date: Date);
 bind_to!(Timestamp: Timestamp);
+bind_to!(Uuid: Uuid);
+// No SQLite, a coluna `t.uuid(..)` é um `BLOB`, e o `db/schema.rs` a vê como `Binary` (ADR 0417).
+bind_to!(Binary: Uuid);
 bind_to!(Binary: Vec<u8>, [u8]);
 impl<T: 'static> BindTo<types::Integer> for Id<T> {}
 impl<T: 'static> BindTo<types::BigInt> for Id<T> {}

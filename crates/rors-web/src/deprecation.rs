@@ -187,6 +187,8 @@ pub(crate) mod tests {
             body_limit: None,
             timeout_ms: None,
             rate_limit: None,
+            compress: true,
+            decompress: None,
             deprecated: None,
         }
     }

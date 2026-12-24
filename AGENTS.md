@@ -12,6 +12,9 @@ Documentação, mensagens de erro, comentários e textos de CLI são escritos em
 - `crates/rors-jobs`: jobs em segundo plano (`Job`, `Perform`, fila na tabela `rors_jobs`, worker), ligado ao app por `.jobs()` e à CLI do app pela porta `JobsAdmin` do `rors-core` (ADR 0022).
 - `crates/rors-cron`: expressões cron sem dependências (leitura, conferência e horários em UTC), usadas por `#[job(cron = "…")]` na compilação e pelo agendador do `rors-jobs` (ADR 0046).
 - `crates/rors-mailer`: e-mail (`Mail`, `Mailer` com transportes `file`/`memory`/`smtp`, `deliver_later` pelo job `rors.DeliverMail`), ligado ao app por `.mailer()` (ADR 0023).
+- `crates/rors-webhooks`: webhooks enviados (`OutgoingWebhook`, `deliver_later` pelo job `rors.DeliverWebhook`, `POST` assinado com HMAC-SHA256 e recusa de endereços que não são públicos), com destinos em `[outgoing_webhooks.<nome>]` (ADR 0426).
+- `crates/rors-storage`: arquivos da aplicação (`.storage()`, `ctx.storage()`, `StorageKey` validada, serviços `disk` e `memory`, gravação e leitura em *streaming*, download com `Last-Modified` e `Range`), com `[storage]` na configuração (ADR 0431 a 0436).
+- `crates/rors-cache`: cache de valores da aplicação (`.cache()`, `ctx.cache()`, `fetch`/`get`/`put`/`delete` com valores em JSON e prazo, serviços `memory` e `null`), com `[cache]` na configuração (ADR 0462).
 - `crates/rors-i18n`: I18n com Fluent (`I18n`, extrator `Locale`), ligado ao app por `.i18n(rors::locales!())`; `locales!` e `t!` (chave e argumentos conferidos na compilação) ficam no `rors-macros` (ADR 0026).
 - `crates/rors`: fachada pública; `__private` é detalhe de implementação das macros.
 - `crates/rors-proxy`: binário `rors-proxy`, proxy reverso por host com troca blue/green depois do `/ready` e socket de controle Unix (ADR 0038); só Linux.

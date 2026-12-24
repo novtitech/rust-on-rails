@@ -6,6 +6,7 @@ mod bootstrap;
 mod boundaries;
 mod budgets;
 mod context;
+mod coolify;
 mod crypto_check;
 mod crypto_inventory;
 mod data;
@@ -59,9 +60,15 @@ enum Cmd {
     New {
         /// Nome do projeto (vira o nome do crate em snake_case)
         name: String,
-        /// fullstack | api | minimal | @org/preset
+        /// fullstack | api | minimal | microservice | @org/preset
         #[arg(long, default_value = "fullstack")]
         preset: String,
+        /// Atalho para `--preset api`: só API, sem `web/`
+        #[arg(long, conflicts_with_all = ["preset", "microservice"])]
+        api: bool,
+        /// Atalho para `--preset microservice`: API sem `web/`, com a fila de jobs ligada
+        #[arg(long, conflicts_with = "preset")]
+        microservice: bool,
         /// Diretório de destino (padrão: ./<nome>)
         #[arg(long)]
         path: Option<PathBuf>,
@@ -71,6 +78,9 @@ enum Cmd {
         /// Não inicializa um repositório git
         #[arg(long)]
         no_git: bool,
+        /// Não cria o Dockerfile, o .dockerignore nem o deploy/docker-compose.yml
+        #[arg(long)]
+        no_docker: bool,
         /// Banco: sqlite (padrão), postgres (desenvolvimento; testes em SQLite) ou none
         #[arg(long = "db", default_value = "sqlite", value_parser = clap::builder::PossibleValuesParser::new(generate::Database::NAMES))]
         database: String,
@@ -237,7 +247,8 @@ enum Cmd {
 const FIELDS_HELP: &str = "Campos `nome:tipo[:modificador…]`.
 
 Tipos: string, text, integer, bigint, float, boolean, date, datetime, binary, json (um valor JSON
-qualquer, rors::record::Json<serde_json::Value>; fora do scaffold), references, enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
+qualquer, rors::record::Json<serde_json::Value>; fora do scaffold), uuid (rors::record::Uuid, na forma
+8-4-4-4-12; a factory usa Uuid::now_v7()), references, enum{a,b} (enum Rust `<Record><Campo>` com #[derive(DbEnum)], gravado como texto; ponha entre aspas
 no shell: 'status:enum{draft,published}').
 Modificadores: um número depois de string (limite de caracteres: name:string:120; padrão 255),
 null (aceita NULL; campo Option), uniq (único), index (índice),
@@ -270,6 +281,25 @@ enum GenerateCmd {
         #[arg(long_help = FIELDS_HELP)]
         /// Campos `nome:tipo[:null|uniq|index|default=<valor>]` (veja --help)
         fields: Vec<String>,
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Renomeia uma coluna sem janela: a coluna nova, o `dual_write` no Record e a cópia em lotes (expand/contract)
+    #[command(name = "rename_column", alias = "rename-column")]
+    RenameColumn {
+        /// Record em CamelCase, como Product
+        record: String,
+        /// Campo de hoje, que é a coluna a renomear, como stock
+        field: String,
+        /// Nome da coluna nova, como quantity
+        column: String,
+        /// Fase do expand/contract: expand (a coluna nova, o dual_write e a cópia) ou switch (o campo com o nome novo, no deploy seguinte)
+        #[arg(long, default_value = "expand")]
+        phase: String,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -310,6 +340,10 @@ enum GenerateCmd {
         /// Fatia de destino (padrão: a tabela, como `products`)
         #[arg(long = "in")]
         slice: Option<String>,
+        /// Record de uma organização (exige `generate tenant`): a coluna `organization_id` e
+        /// `#[record(tenant = "organization_id")]`
+        #[arg(long)]
+        tenant: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -327,6 +361,10 @@ enum GenerateCmd {
         /// Fatia de destino (padrão: a tabela, como `products`)
         #[arg(long = "in")]
         slice: Option<String>,
+        /// Record de uma organização (exige `generate tenant`): as actions pedem login e o
+        /// subdomínio da organização
+        #[arg(long)]
+        tenant: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
         #[arg(long)]
         dry_run: bool,
@@ -397,6 +435,16 @@ enum GenerateCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Organizações como tenant na fatia `accounts` (exige `generate auth`): as tabelas `organizations`
+    /// e `memberships`, o resolvedor pelo subdomínio de `app.url` e `GET /organization`
+    Tenant {
+        /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Job em segundo plano numa fatia: `#[derive(Job)]` e `Perform` em jobs.rs, teste e a fila, se faltar
     Job {
         /// Fatia existente, como `orders`
@@ -448,6 +496,17 @@ enum GenerateCmd {
         #[arg(long)]
         nav: bool,
         /// Mostra o que seria criado ou alterado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
+    /// Layout de uma pasta de páginas: web/src/pages/<pasta>/layout.tsx, dentro do AppLayout
+    Layout {
+        /// Pasta em web/src/pages/, como `admin` ou `admin/reports`
+        dir: String,
+        /// Mostra o que seria criado, sem escrever
         #[arg(long)]
         dry_run: bool,
         /// Resultado estruturado para agentes e CI
@@ -550,6 +609,30 @@ enum GenerateCmd {
 enum DeployCmd {
     /// Kubernetes: grava os manifestos Kustomize em deploy/k8s/ (aplicar no cluster é planejado)
     K8s(Box<K8sArgs>),
+    /// Coolify: grava o Docker Compose do app em deploy/coolify/ (fazer o deploy pela API é planejado)
+    Coolify {
+        /// Formato: `compose`, o Docker Compose que o Coolify lê do repositório
+        #[arg(long, value_parser = ["compose"])]
+        eject: Option<String>,
+        /// Imagem pronta com tag fixa ou digest (`ghcr.io/org/app:1.4.2`); sem ela, o Coolify constrói pelo Dockerfile
+        #[arg(long)]
+        image: Option<String>,
+        /// Um PostgreSQL no mesmo recurso, com o usuário e a senha gerados pelo Coolify
+        #[arg(long)]
+        with_postgres: bool,
+        /// Um Mailpit no mesmo recurso, que captura os e-mails do app sem entregá-los
+        #[arg(long)]
+        with_mailpit: bool,
+        /// Um SeaweedFS (S3) no mesmo recurso, com os arquivos do `.storage()` num bucket privado
+        #[arg(long)]
+        with_seaweedfs: bool,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Servidores Linux por SSH: envia o pacote do `rors build`, migra, troca a release e confere o /ready
     Onprem {
         /// Volta cada host para a release anterior à ativa
@@ -697,6 +780,11 @@ enum CheckCmd {
     },
     /// Exceções de segurança com o motivo (`allow_insecure`, `csrf.skip`, `skip_authz`); isenção de CSRF sem motivo falha (RORS-SEC-004); não compila
     Security {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lista os Records com `#[record(tenant = "..")]` e o resolvedor de `.tenant::<T>()`; avisa se faltar (RORS-DB-046)
+    Tenant {
         #[arg(long)]
         json: bool,
     },
@@ -962,8 +1050,14 @@ fn cli_main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Cmd::New { name, preset, path, rors_path, no_git, database } => {
-            cmd_new(&name, &preset, path, rors_path, no_git, generate::Database::parse(&database)?)
+        Cmd::New { name, preset, api, microservice, path, rors_path, no_git, no_docker, database } => {
+            let preset = match (api, microservice) {
+                (true, _) => "api".to_owned(),
+                (_, true) => "microservice".to_owned(),
+                _ => preset,
+            };
+            let docker = if no_docker { Docker::Skip } else { Docker::Create };
+            cmd_new(&name, &preset, path, rors_path, NewFlags { no_git, docker }, generate::Database::parse(&database)?)
         }
         Cmd::Generate(g) => cmd_generate(g),
         Cmd::Server { port, env, no_watch, no_worker } => {
@@ -1012,6 +1106,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check(CheckCmd::Authz { json }) => {
             let root = project_root()?;
             let mut args = vec!["check".to_owned(), "authz".to_owned()];
+            if json {
+                args.push("--json".into());
+            }
+            cargo_run(&root, &args, true)
+        }
+        Cmd::Check(CheckCmd::Tenant { json }) => {
+            let root = project_root()?;
+            let mut args = vec!["check".to_owned(), "tenant".to_owned()];
             if json {
                 args.push("--json".into());
             }
@@ -1184,6 +1286,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
             cmd_data(&root, plan, Output { dry_run, json, next }, &[])
+        }
+        Cmd::Deploy(DeployCmd::Coolify {
+            eject,
+            image,
+            with_postgres,
+            with_mailpit,
+            with_seaweedfs,
+            dry_run,
+            json,
+        }) => {
+            if eject.is_none() {
+                anyhow::bail!(
+                    "o deploy direto pela API do Coolify é planejado: use `rors deploy coolify --eject compose` e crie o \
+                     recurso Docker Compose no Coolify"
+                );
+            }
+            let root = project_root()?;
+            let plan = coolify::compose(
+                &root,
+                &coolify::Options { image: image.as_deref(), with_postgres, with_mailpit, with_seaweedfs },
+            )?;
+            cmd_data(&root, plan, Output { dry_run, json, next: coolify::NEXT }, &[])
         }
         Cmd::Deploy(DeployCmd::Onprem {
             bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..
@@ -1528,22 +1652,46 @@ fn print_changes(root: &Path, changes: &[generate::Change]) {
     }
 }
 
+/// Se o `rors new` cria os arquivos de contêiner (ADR 0445).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Docker {
+    Create,
+    Skip,
+}
+
+/// As escolhas do `rors new` além do nome, do preset e do banco.
+#[derive(Debug, Clone, Copy)]
+struct NewFlags {
+    no_git: bool,
+    docker: Docker,
+}
+
 fn cmd_new(
     name: &str,
     preset: &str,
     path: Option<PathBuf>,
     rors_path: Option<PathBuf>,
-    no_git: bool,
+    flags: NewFlags,
     database: generate::Database,
 ) -> Result<ExitCode> {
+    let NewFlags { no_git, docker } = flags;
     let (name, dir) = project_name_and_dir(name, path)?;
     let name = name.as_str();
     let rors_path = rors_path.or_else(local_rors_path);
     let rors_dep = generate::rors_dependency(rors_path.as_deref(), database);
     let rors_dev_dep = generate::rors_dev_dependency(rors_path.as_deref(), database);
     let opts = generate::NewProject { name, preset, rors_dep, rors_dev_dep, database };
-    let changes = generate::new_project(&dir, &opts)?;
+    let mut changes = generate::new_project(&dir, &opts)?;
+    let mut docker_warnings = Vec::new();
+    if docker == Docker::Create {
+        let (files, warnings) = deploy::new_project_files(&dir)?;
+        changes.extend(files);
+        docker_warnings = warnings;
+    }
     print_changes(&dir, &changes);
+    for warning in &docker_warnings {
+        println!("  ⚠ Dockerfile: {warning}");
+    }
 
     if !no_git && !dir.join(".git").exists() {
         let ok = Command::new("git").current_dir(&dir).args(["init", "--quiet"]).status().is_ok_and(|s| s.success());
@@ -1568,6 +1716,9 @@ fn cmd_new(
         "\n  ✔ Pronto! Próximos passos:\n      cd {}{migrate}{web}\n      rors server\n      rors verify",
         dir.display().to_string().replace('\\', "/")
     );
+    if preset == "microservice" {
+        println!("\n  A fila de jobs está ligada: em produção, rode também o worker (`<app> worker`).");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1650,6 +1801,15 @@ const PUBLIC_ROUTES_WARNING: &str = "As rotas geradas são públicas, inclusive 
                                      exija login e chame `authorize!(sua_policy(..))?` nas que alteram dados; \
                                      `rors check authz` lista as que faltam.";
 
+/// O aviso do `resource --tenant` (ADR 0411): as rotas pedem login e a organização.
+const TENANT_ROUTES_WARNING: &str = "As rotas geradas pedem login e a organização do subdomínio: todo membro dela lê e \
+                                     altera. Onde só alguns podem, chame `authorize!(sua_policy(..))?`.";
+
+/// O aviso das rotas do `generate resource`.
+fn resource_warning(tenant: bool) -> &'static str {
+    if tenant { TENANT_ROUTES_WARNING } else { PUBLIC_ROUTES_WARNING }
+}
+
 /// Como os geradores de dados mostram o resultado.
 #[derive(Debug, Clone, Copy)]
 struct Output {
@@ -1660,6 +1820,9 @@ struct Output {
 }
 
 const NEXT_MIGRATE: &str = "rors db migrate";
+
+/// Depois da fase "switch" de `rename_column` (ADR 0415): o compilador aponta os usos do campo antigo.
+const NEXT_CHECK: &str = "cargo check";
 
 fn cmd_data(root: &Path, plan: data::Plan, out: Output, warnings: &[&str]) -> Result<ExitCode> {
     let changes = plan.apply(root, out.dry_run)?;
@@ -1712,9 +1875,10 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let next = "escreva o Contexto, a Decisão e as Alternativas e abra o PR; o ADR entra no `memory_search`";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[]);
         }
-        GenerateCmd::Model { name, fields, slice, dry_run, json } => {
+        GenerateCmd::Model { name, fields, slice, tenant, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts =
+                data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate, tenant };
             return cmd_data(
                 &root,
                 data::model(&root, &opts, now_secs())?,
@@ -1722,17 +1886,27 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
                 &[],
             );
         }
-        GenerateCmd::Resource { name, fields, slice, dry_run, json } => {
+        GenerateCmd::Resource { name, fields, slice, tenant, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts =
+                data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate, tenant };
             let plan = data::resource(&root, &opts, now_secs())?;
-            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[PUBLIC_ROUTES_WARNING]);
+            let warning = resource_warning(tenant);
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &[warning]);
         }
         GenerateCmd::Api { name, version, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::ApiOpts { record: &name, version: &version, crate_name: &krate };
             let (plan, warnings) = data::api_with_warning(&root, &opts)?;
             let next = "rors verify (e escreva a policy em policies.rs antes de publicar)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
+        }
+        GenerateCmd::RenameColumn { record, field, column, phase, dry_run, json } => {
+            let phase = data::RenamePhase::parse(&phase)?;
+            let opts = data::RenameOpts { record: &record, field: &field, column: &column, phase };
+            let data::AuthPlan { plan, warnings } = data::rename_column(&root, &opts, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = if phase == data::RenamePhase::Switch { NEXT_CHECK } else { NEXT_MIGRATE };
             return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Auth { dry_run, json } => {
@@ -1765,6 +1939,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
             return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
         }
+        GenerateCmd::Tenant { dry_run, json } => {
+            let krate = generate::crate_name(&root)?;
+            let data::AuthPlan { plan, warnings } = data::tenant(&root, &krate, now_secs())?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            return cmd_data(&root, plan, Output { dry_run, json, next: NEXT_MIGRATE }, &warnings);
+        }
         GenerateCmd::Job { slice, name, queue, cron, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
             let opts = data::JobOpts {
@@ -1793,6 +1973,12 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
             let plan = data::page(&root, &opts)?;
             let next = "rors contracts (os tipos das props) e escreva a página";
             return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::PAGE_WARNING]);
+        }
+        GenerateCmd::Layout { dir, dry_run, json } => {
+            let data::LayoutPlan { plan, warnings } = data::layout(&root, &dir)?;
+            let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+            let next = "escreva a moldura; as páginas da pasta já a usam (o acesso continua na action)";
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &warnings);
         }
         GenerateCmd::Port { slice, name, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
@@ -1826,15 +2012,21 @@ fn cmd_generate(g: GenerateCmd) -> Result<ExitCode> {
         }
         GenerateCmd::Scaffold { name, fields, slice, owner, dry_run, json } => {
             let krate = generate::crate_name(&root)?;
-            let opts = data::DataOpts { record: &name, fields: &fields, slice: slice.as_deref(), crate_name: &krate };
+            let opts = data::DataOpts {
+                record: &name,
+                fields: &fields,
+                slice: slice.as_deref(),
+                crate_name: &krate,
+                tenant: false,
+            };
             if owner {
                 let plan = data::scaffold_with(&root, &opts, now_secs(), data::Owner::SignedInUser)?;
                 let next = "rors db migrate && rors contracts";
-                return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_OWNER_WARNING]);
+                return cmd_data(&root, plan, Output { dry_run, json, next }, &data::scaffold_warnings(&fields, true));
             }
             let plan = data::scaffold(&root, &opts, now_secs())?;
             let next = "rors db migrate && rors contracts (e escreva a policy em policies.rs antes de publicar)";
-            return cmd_data(&root, plan, Output { dry_run, json, next }, &[data::SCAFFOLD_WARNING]);
+            return cmd_data(&root, plan, Output { dry_run, json, next }, &data::scaffold_warnings(&fields, false));
         }
         GenerateCmd::Slice { name } => generate::slice(&root, &name)?,
         GenerateCmd::Action { slice, function, method, path, name } => generate::action(

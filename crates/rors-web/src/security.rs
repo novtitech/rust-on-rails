@@ -295,6 +295,28 @@ impl Security {
         }
     }
 
+    /// Registra no boot, fora de `development` e `test`, cada destino de webhook enviado com
+    /// `allow_private_networks` (ADR 0429): `RORS-HOOK-005` no alvo `rors.audit`, com os campos
+    /// `event = "webhooks.private_networks"`, `env` e `destination`. A URL não entra no registro.
+    pub(crate) fn audit_outgoing_webhooks(
+        destinations: &std::collections::BTreeMap<String, rors_core::config::OutgoingWebhookSection>,
+        env: &str,
+    ) {
+        if is_local_env(env) {
+            return;
+        }
+        for (destination, _) in destinations.iter().filter(|(_, d)| d.allow_private_networks) {
+            tracing::warn!(
+                target: "rors.audit",
+                code = "RORS-HOOK-005",
+                event = "webhooks.private_networks",
+                env,
+                destination = destination.as_str(),
+                "webhook enviado aceita redes privadas em produção (`outgoing_webhooks.{destination}.allow_private_networks`)"
+            );
+        }
+    }
+
     /// Proteções desligadas com motivo fora dos ambientes locais, para o aviso no boot.
     #[cfg(test)]
     pub(crate) fn insecure_notes(cfg: &SecuritySection, env: &str) -> Vec<String> {
@@ -846,6 +868,38 @@ mod tests {
         ] {
             assert!(text.contains(expected), "falta {expected}: {text}");
         }
+    }
+
+    #[test]
+    fn a_webhook_destination_open_to_private_networks_is_recorded_in_the_audit_log_at_boot() {
+        use rors_core::config::OutgoingWebhookSection;
+
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber =
+            tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).with_target(true).finish();
+        let mut open = OutgoingWebhookSection::default();
+        open.url = "https://interno.exemplo.com/hooks/t0k3n".into();
+        open.allow_private_networks = true;
+        let closed = OutgoingWebhookSection::default();
+        let destinations: std::collections::BTreeMap<String, OutgoingWebhookSection> =
+            [("interno".to_owned(), open), ("parceiro".to_owned(), closed)].into_iter().collect();
+        tracing::subscriber::with_default(subscriber, || {
+            Security::audit_outgoing_webhooks(&destinations, "production");
+            Security::audit_outgoing_webhooks(&destinations, "test");
+        });
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.lines().count(), 1, "só o destino aberto, só fora dos ambientes locais: {text}");
+        for expected in [
+            "rors.audit",
+            "code=\"RORS-HOOK-005\"",
+            "event=\"webhooks.private_networks\"",
+            "env=\"production\"",
+            "destination=\"interno\"",
+        ] {
+            assert!(text.contains(expected), "falta {expected}: {text}");
+        }
+        assert!(!text.contains("t0k3n"), "a URL não entra no registro: {text}");
     }
 
     #[test]

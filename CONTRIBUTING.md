@@ -139,6 +139,9 @@ docs(roadmap): atualiza o estado do marco 2
 - **Integração** com `rors::testing::TestApp`, sem abrir portas. O app [`examples/hello`](examples/hello) é o contrato de comportamento do framework: mudou um comportamento observável, atualize ou acrescente testes ali.
 - **Bugs** chegam com um teste que falha antes da correção.
 - Testes devem ser determinísticos, independentes da ordem e rodar em Linux e Windows.
+- **Serviços externos opcionais:** sem as variáveis, os testes que dependem deles passam sem rodar; com a `RORS_TEST_REQUIRE_*` correspondente, a falta delas é uma falha.
+  - PostgreSQL: `RORS_TEST_POSTGRES_URL` (cada teste usa um schema descartável) e `RORS_TEST_REQUIRE_POSTGRES=1`.
+  - Bucket compatível com S3 ([ADR 0465](docs/decisoes/0465-teste-do-s3-num-bucket-real.md)): `RORS_TEST_S3_ENDPOINT`, `RORS_TEST_S3_BUCKET`, `RORS_TEST_S3_ACCESS_KEY_ID` e `RORS_TEST_S3_SECRET_ACCESS_KEY` (opcionais: `RORS_TEST_S3_REGION`, padrão `us-east-1`, e `RORS_TEST_S3_PATH_STYLE`, padrão `true`), e `RORS_TEST_REQUIRE_S3=1`. Rode com `cargo test -p rors-storage real_bucket`. O teste grava sob `rors-teste/<processo>-<instante>/` e apaga tudo no fim. Guarde as chaves fora do repositório e carregue-as no ambiente; nunca as ponha em arquivo versionado.
 
 ## 8. Documentação
 

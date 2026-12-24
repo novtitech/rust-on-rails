@@ -380,7 +380,7 @@ fn project(root: &Path, opts: &Options<'_>) -> Result<Project> {
 }
 
 /// O nome da crate como nome do Kubernetes (RFC 1123), com folga para os sufixos (`-worker`).
-fn k8s_name(krate: &str) -> Result<String> {
+pub(crate) fn k8s_name(krate: &str) -> Result<String> {
     let name = krate.replace('_', "-");
     let ok = !name.is_empty()
         && name.len() <= 50
@@ -436,6 +436,11 @@ fn split_image(image: &str) -> Result<(String, Pin)> {
     }
 }
 
+/// Confere uma imagem do `--image` (tag fixa ou digest), como no `deploy k8s`.
+pub(crate) fn check_image(image: &str) -> Result<()> {
+    split_image(image).map(|_| ())
+}
+
 fn check_host(host: &str) -> Result<()> {
     let ok = host.len() <= 253
         && host.split('.').count() >= 2
@@ -464,7 +469,7 @@ fn health_path(root: &Path) -> String {
 }
 
 /// A dependência `rors` tem a feature `postgres`.
-fn uses_postgres(manifest: &toml::Table) -> bool {
+pub(crate) fn uses_postgres(manifest: &toml::Table) -> bool {
     let features = manifest.get("dependencies").and_then(|d| d.get("rors")).and_then(|r| r.get("features"));
     features.and_then(toml::Value::as_array).is_some_and(|list| list.iter().any(|f| f.as_str() == Some("postgres")))
 }
