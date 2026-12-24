@@ -48,7 +48,7 @@ Até aqui, a saída era o `http://` na rede interna com `allow_insecure_http` (A
   - trocar a CA do servidor exige trocar o arquivo e reiniciar o app, porque o conector é montado no boot;
   - com o arquivo, um endpoint com certificado público deixa de funcionar. É a consequência de substituir as raízes, e a mensagem do handshake recusado aparece no primeiro acesso.
 - **Fora deste incremento:**
-  - `mailer.smtp.ca_file`, a mesma ideia no SMTP;
+  - `mailer.smtp.ca_file`, a mesma ideia no SMTP (chegou no [ADR 0476](0476-ca-propria-do-smtp.md));
   - recarregar o arquivo sem reiniciar;
   - certificado do cliente (mTLS).
 - **Migração e compatibilidade:** chave nova, vazia por padrão. Nada muda para quem não a define.

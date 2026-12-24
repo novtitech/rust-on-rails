@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `mailer.smtp.ca_file` (ADR 0476): um PEM com as CAs de um servidor SMTP com certificado de uma CA própria. Com ele, o `starttls` e o `tls` confiam só nessas CAs, e não nas raízes públicas embutidas. O arquivo é conferido no boot, e a chave é recusada com `tls = "none"`.
 - `storage.s3.ca_file` (ADR 0475): um PEM com as CAs de um S3 com certificado de uma CA própria, como um SeaweedFS ou MinIO na rede interna com `https://`. Com ele, o cliente confia só nessas CAs, e não nas raízes públicas embutidas. O arquivo é conferido no boot, e a chave é recusada com um `endpoint` `http://`.
 - `rors deploy coolify --with-seaweedfs` (ADR 0474): com `.storage()` no app, o compose ganha um SeaweedFS no mesmo recurso, com os arquivos num bucket privado (só a chave que o Coolify gera tem acesso), um serviço que cria o bucket e termina, e o `[storage.s3]` do app apontado para ele, com as URLs assinadas pelo domínio do serviço.
 - `database.sqlite_journal_mode` (ADR 0473): os bancos SQLite em arquivo abrem no modo WAL por padrão, em que quem lê não espera quem escreve. No journal de reversão, uma conexão que leu o schema antes de uma migration respondia `no such table` para a tabela nova enquanto outra conexão escrevia. `delete` volta ao modo antigo, para um banco num sistema de arquivos de rede.
