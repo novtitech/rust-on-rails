@@ -955,3 +955,63 @@ fn jobs_failed_retry_and_discard_take_a_tenant() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("ou `--tenant <id>`"), "{}", stderr(&out));
 }
+
+/// ADR 0466: `health` confere a instância desta máquina pelo `/ready`, sem curl na imagem, e só
+/// sai com 0 quando ela está pronta.
+#[test]
+fn health_reports_whether_the_instance_on_this_machine_is_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = sqlite_url(dir.path());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    let health = || hello_with(&url, &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health"]);
+
+    let out = health();
+    assert!(!out.status.success(), "sem servidor no ar: {}", stdout(&out));
+    assert!(stderr(&out).contains("não respondeu"), "{}", stderr(&out));
+    // Só a configuração é lida: um banco que o boot recusaria não impede a sonda.
+    let out =
+        hello_with("mysql://ninguem@127.0.0.1/loja", &[("RORS__SERVER__PORT", &port)], &["--env", "test", "health"]);
+    assert!(stderr(&out).contains("não respondeu"), "o `health` não sobe o app: {}", stderr(&out));
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hello"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RORS") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut server = cmd
+        .env("RORS__DATABASE__URL", &url)
+        .env("RORS__DATABASE__DUMP_SCHEMA", "false")
+        .env("RORS__SERVER__PORT", &port)
+        .args(["--env", "test", "serve"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("o binário do exemplo executa");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).is_err() {
+        assert!(server.try_wait().unwrap().is_none(), "o serve encerrou antes de escutar");
+        assert!(std::time::Instant::now() < deadline, "o serve não escutou em 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // No ar, mas com migrations pendentes: o `/ready` responde 503.
+    let out = health();
+    let pending = (!out.status.success(), stderr(&out));
+    // Migrado, fica pronto (o `/ready` guarda o resultado por 1 s).
+    let migrated = hello(&url, &["db", "migrate"]).status.success();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let ready = loop {
+        let out = health();
+        if out.status.success() || std::time::Instant::now() > deadline {
+            break out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(pending.0 && pending.1.contains("não está pronta") && pending.1.contains("503"), "{}", pending.1);
+    assert!(migrated, "db migrate");
+    assert!(ready.status.success(), "{}", stderr(&ready));
+    assert!(stdout(&ready).contains("✔ pronta"), "{}", stdout(&ready));
+}

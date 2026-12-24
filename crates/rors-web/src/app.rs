@@ -356,8 +356,8 @@ impl AppBuilder {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     }
 
-    /// Carrega a configuração, valida serviços e rotas e monta o roteador.
-    pub fn build(mut self) -> Result<App, BootError> {
+    /// Só a configuração, nas mesmas camadas do `build`, sem os ganchos de boot.
+    pub(crate) fn load_config(&mut self) -> Result<Config, rors_core::ConfigError> {
         let mut loader = ConfigLoader::new(self.resolve_root());
         if let Some(env) = self.env.take() {
             loader = loader.env(env);
@@ -368,7 +368,12 @@ impl AppBuilder {
         for (k, v) in self.overrides.drain(..) {
             loader = loader.set(k, v);
         }
-        let config = loader.load()?;
+        loader.load()
+    }
+
+    /// Carrega a configuração, valida serviços e rotas e monta o roteador.
+    pub fn build(mut self) -> Result<App, BootError> {
+        let config = self.load_config()?;
         if let Some(version) = self.version.as_deref().filter(|v| !valid_version(v)) {
             return Err(BootError::Version(version.to_owned()));
         }
@@ -1175,6 +1180,8 @@ Comandos:
   all                       aplica as migrations e sobe o servidor com o worker e o agendador
                             no mesmo processo (apps pequenos)
   routes [--json]           lista as rotas
+  health                    confere se a instância desta máquina está pronta (GET web.ready_path);
+                            sai com 0 só com `200`: o healthcheck de um contêiner sem curl
   config show [chave] [--origin] [--json]
                             mostra a configuração efetiva e de onde veio cada valor
   config explain <chave>    documentação de uma chave
@@ -1808,6 +1815,10 @@ pub async fn run(builder: AppBuilder) -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    if matches!(words.as_slice(), ["health"]) {
+        return crate::health::run(builder).await;
     }
 
     let app = match builder.build() {

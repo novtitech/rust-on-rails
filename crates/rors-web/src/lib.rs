@@ -25,6 +25,7 @@ mod fields;
 mod filter;
 mod flash;
 mod headers;
+mod health;
 pub mod html;
 mod http_date;
 mod idempotency;
