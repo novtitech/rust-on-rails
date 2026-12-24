@@ -111,6 +111,13 @@ Depois, a chave do limitador passou a ser montada na pilha, e o teste de fumaça
 
 Depois, em 2026-12-24, a sessão passou a pôr numa caixa os dois caminhos raros dela: a leitura do token de CSRF no corpo do formulário (`POST` de formulário sem o cabeçalho) e o tenant, que só roda quando configurado. O futuro da sessão, a maior caixa da pilha, caiu de 9 000 para 4 744 bytes, e a requisição de 31,9 para 27,7 KB em `/ping`, sem alocação a mais no caminho comum. A alocação extra só acontece quando um desses caminhos roda. No `rors-bench` de tempo, em cinco rodadas alternadas com a máquina carregada (carga média de 14), o overhead ficou em 8,35 µs contra 8,49 µs antes em `/ping`, dentro do ruído.
 
+Depois, o `ETag` passou a ler o corpo sem o `axum::body::to_bytes`, que junta os pedaços num `Collected` e aloca a fila dele em toda resposta. Um corpo de um pedaço só, o caso comum, volta como veio; vários pedaços são juntados num `Vec`. A pilha padrão foi para 32 alocações acima do Axum puro, e o teto também.
+
+Ficaram de fora, medidos ou conferidos:
+
+- juntar `RequestId`, `CspNonce` e `Session` numa extensão só tiraria duas caixas por requisição, mas o código das aplicações lê a `Session` pelo tipo (`parts.extensions.get::<Session>()`, como no resolvedor de tenant e no `rors-i18n`);
+- reservar espaço no `HeaderMap` antes dos cabeçalhos de segurança não evita a única realocação dele, porque quem cria o mapa é o handler.
+
 O que sobra, pelo perfil:
 
 - do Axum: o roteador de fora e o de cada rota (as caixas da `Route`), as extensões que ele insere (`MatchedPath`, `OriginalUri`, `UrlParams`) e a conversão dos corpos;
