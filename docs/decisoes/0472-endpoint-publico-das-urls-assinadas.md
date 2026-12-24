@@ -41,5 +41,5 @@ A SigV4 assina o `Host`. Uma URL assinada para `seaweedfs:8333` não vale quando
 
 ## Fora deste incremento
 
-- O SeaweedFS no compose do `rors deploy coolify`, com o domínio público (`--with-seaweedfs`).
+- O SeaweedFS no compose do `rors deploy coolify`, com o domínio público (`--with-seaweedfs`) (chegou no [ADR 0474](0474-seaweedfs-no-compose-do-coolify.md)).
 - CORS do bucket para o envio direto pelo domínio público: continua sendo configuração do bucket (ADR 0453).

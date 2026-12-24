@@ -54,6 +54,6 @@ Escrever esse compose à mão para cada app repetiria decisões que o framework 
 ## Fora deste incremento
 
 - O deploy pela API do Coolify (`rors deploy coolify` sem `--eject`).
-- Um SeaweedFS (S3) no mesmo recurso, com o `rors-storage` falando HTTP com ele pela rede interna (o HTTP pela rede interna chegou no [ADR 0468](0468-s3-http-na-rede-interna.md); o serviço no compose, não).
+- Um SeaweedFS (S3) no mesmo recurso, com o `rors-storage` falando HTTP com ele pela rede interna (o HTTP pela rede interna chegou no [ADR 0468](0468-s3-http-na-rede-interna.md); o serviço no compose, no [ADR 0474](0474-seaweedfs-no-compose-do-coolify.md)).
 - Grupos de worker (`--worker`, como no `deploy k8s`) e réplicas do web.
 - A rede do proxy do Coolify em `security.rate_limit.trusted_proxies` automaticamente (chegou no [ADR 0471](0471-proxies-confiaveis-no-compose-do-coolify.md), com as redes privadas).

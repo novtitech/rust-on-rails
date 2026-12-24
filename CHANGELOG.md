@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- `rors deploy coolify --with-seaweedfs` (ADR 0474): com `.storage()` no app, o compose ganha um SeaweedFS no mesmo recurso, com os arquivos num bucket privado (só a chave que o Coolify gera tem acesso), um serviço que cria o bucket e termina, e o `[storage.s3]` do app apontado para ele, com as URLs assinadas pelo domínio do serviço.
 - `database.sqlite_journal_mode` (ADR 0473): os bancos SQLite em arquivo abrem no modo WAL por padrão, em que quem lê não espera quem escreve. No journal de reversão, uma conexão que leu o schema antes de uma migration respondia `no such table` para a tabela nova enquanto outra conexão escrevia. `delete` volta ao modo antigo, para um banco num sistema de arquivos de rede.
 - `storage.s3.public_endpoint` (ADR 0472): o endereço do bucket nas URLs assinadas, que o navegador usa, assinadas para esse host; as operações do app seguem pelo `endpoint`. Com um bucket na rede interna (`allow_insecure_http`), devolve as URLs assinadas por um domínio `https://` que o proxy repassa ao bucket.
 - `rors deploy coolify`: o `web` confia no `X-Forwarded-For` das redes privadas, onde fica o proxy do Coolify, para o limite de requisições e o `ClientIp` verem o IP do cliente; a lista do projeto em `trusted_proxies`, se existir, vale (ADR 0471).
