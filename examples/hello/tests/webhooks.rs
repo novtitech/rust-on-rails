@@ -162,6 +162,14 @@ async fn an_event_id_recorded_in_a_transaction_is_remembered_only_if_it_commits(
 
     let failed = send(r#"{"id":"evt_tx","fail":true}"#).await;
     assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.text());
+    // O sqlx desfaz a transação descartada numa task, ao devolver a conexão ao pool. No SQLite em
+    // memória, outra conexão que acha a tabela travada recebe `SQLITE_LOCKED` na hora, sem o
+    // `busy_timeout` de um arquivo; espere a conexão voltar livre antes da nova tentativa.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while db.pool_stats().used() > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "a conexão da transação descartada não voltou ao pool");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let retried = send(r#"{"id":"evt_tx","fail":false}"#).await;
     assert_eq!(retried.text(), r#""processada""#, "a falha antes do commit não deixa o id gravado");
     let again = send(r#"{"id":"evt_tx","fail":false}"#).await;
