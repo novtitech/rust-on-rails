@@ -795,6 +795,16 @@ db.transaction(async |tx| {
 }).await?;
 ```
 
+Quando o banco desfaz a transação por conflito com outra que rodava ao mesmo tempo, o erro é `RORS-DB-047`, e a action responde `409` com uma mensagem sem detalhes do banco. No PostgreSQL, são o `could not serialize access` (`40001`) e o *deadlock* (`40P01`); no SQLite, o banco ocupado (`SQLITE_BUSY`) depois da espera de 5 s do `sqlx`. Antes, eram `RORS-DB-003` e `500`. Esse conflito se resolve repetindo a transação inteira, e `transaction_with_retry(Isolation::…, tentativas, async |tx| { … })` faz isso sozinho. Ela roda o bloco numa transação nova a cada tentativa, até o número pedido (`0` vale como `1`), com uma espera aleatória entre elas que cresce de 10 ms até 160 ms, e devolve na hora qualquer outro erro. O bloco é `AsyncFnMut`, porque pode rodar mais de uma vez; o que ele faz fora do banco (e-mail, outro serviço) se repete junto, então deixe isso para depois do `Ok` ou para a fila de jobs. O erro do bloco precisa dizer o próprio código (`rors::ErrorCode`): o `DbError`, o `AppError` e todo erro que envolve um deles como `#[source]` já dizem ([ADR 0455](decisoes/0455-repeticao-da-transacao-em-conflito.md)):
+
+```rust
+let order = db.transaction_with_retry(Isolation::Serializable, 3, async |tx| {
+    let mut stock = Stock::find(item, &mut *tx).await?;
+    stock.update(Reserve { quantity: stock.quantity - 1 }, &mut *tx).await?;
+    Order::create(new_order, &mut *tx).await
+}).await?;
+```
+
 A conexão fica na seção `[database]` da configuração em camadas ([ADR 0003](decisoes/0003-fundacao-da-camada-de-dados.md)), e não num arquivo separado. Implementado desde o M2.1:
 
 ```toml
@@ -936,6 +946,7 @@ pub fn app() -> rors::AppBuilder {
 | `RORS-DB-035` | migration de dados gerada e ainda não escrita |
 | `RORS-DB-036` | `cursor_page_by` numa consulta com `order` (a ordem é a da coluna do cursor e do `id`) |
 | `RORS-DB-041` | lote de uma migration de dados que esperou um lock além de `database.migration_lock_timeout`; só ele foi desfeito, e o `db data` seguinte retoma do mesmo cursor |
+| `RORS-DB-047` | transação desfeita pelo banco por conflito com outra simultânea (`40001`, `40P01`, `SQLITE_BUSY`); `409`, e `transaction_with_retry` repete |
 | `RORS-VAL-001` | changeset inválido, valor já em uso numa coluna única ou referência inexistente (`422`, com erros por campo) |
 
 Planejado para os próximos incrementos:

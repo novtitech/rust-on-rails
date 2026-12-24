@@ -57,5 +57,5 @@ Os dois recursos resolvem problemas reais:
 
 ## Fora deste incremento
 
-- Repetição automática em `could not serialize access` (`transaction_with_retry`).
+- Repetição automática em `could not serialize access` (`transaction_with_retry`) (chegou no [ADR 0455](0455-repeticao-da-transacao-em-conflito.md)).
 - `READ ONLY` e `DEFERRABLE` no `begin_with`.
