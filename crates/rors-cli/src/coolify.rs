@@ -323,6 +323,9 @@ fn render(p: &Project) -> String {
          # No Coolify: + New → Resource → o repositório → Build Pack \"Docker Compose\", com\n\
          #   Base Directory: /deploy/coolify   e   Docker Compose Location: /docker-compose.yml\n\
          # Na aba \"Environment Variables\", preencha as que o Coolify marcar como obrigatórias.\n\
+         # O domínio do web precisa começar com https:// (Configuration → General → Domains): ele vira\n\
+         # o app.url, e production recusa http (RORS-CFG-002). Sem um Wildcard Domain https no servidor,\n\
+         # o Coolify gera http://<serviço>.<ip>.sslip.io.\n\
          # O serviço web recebe o domínio (SERVICE_URL_WEB_{port}); o proxy do Coolify termina o TLS e\n\
          # fala HTTP com o app. O web confia no X-Forwarded-For das redes privadas, onde fica o proxy,\n\
          # para o limite de requisições usar o IP do cliente (ADR 0471): não publique a porta do app.\n\
@@ -485,6 +488,9 @@ mod tests {
         let nets: Vec<&str> = value["v"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(nets, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]);
         assert!(!yaml.contains("    ports:"), "a porta do app não é publicada: só o proxy e o recurso chegam nele");
+        // O domínio http do sslip.io que o Coolify gera derruba o boot: o cabeçalho diz como evitar.
+        assert!(yaml.contains("# O domínio do web precisa começar com https://"), "{yaml}");
+        assert!(yaml.contains("RORS-CFG-002") && yaml.contains("sslip.io"), "{yaml}");
 
         std::fs::write(
             dir.path().join("config/production.toml"),
