@@ -6,6 +6,7 @@ mod bootstrap;
 mod boundaries;
 mod budgets;
 mod context;
+mod coolify;
 mod crypto_check;
 mod crypto_inventory;
 mod data;
@@ -608,6 +609,24 @@ enum GenerateCmd {
 enum DeployCmd {
     /// Kubernetes: grava os manifestos Kustomize em deploy/k8s/ (aplicar no cluster é planejado)
     K8s(Box<K8sArgs>),
+    /// Coolify: grava o Docker Compose do app em deploy/coolify/ (fazer o deploy pela API é planejado)
+    Coolify {
+        /// Formato: `compose`, o Docker Compose que o Coolify lê do repositório
+        #[arg(long, value_parser = ["compose"])]
+        eject: Option<String>,
+        /// Imagem pronta com tag fixa ou digest (`ghcr.io/org/app:1.4.2`); sem ela, o Coolify constrói pelo Dockerfile
+        #[arg(long)]
+        image: Option<String>,
+        /// Um PostgreSQL no mesmo recurso, com o usuário e a senha gerados pelo Coolify
+        #[arg(long)]
+        with_postgres: bool,
+        /// Mostra o que seria criado, sem escrever
+        #[arg(long)]
+        dry_run: bool,
+        /// Resultado estruturado para agentes e CI
+        #[arg(long)]
+        json: bool,
+    },
     /// Servidores Linux por SSH: envia o pacote do `rors build`, migra, troca a release e confere o /ready
     Onprem {
         /// Volta cada host para a release anterior à ativa
@@ -1261,6 +1280,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let plan = k8s::kustomize(&root, &opts)?;
             let next = if opts.external_secrets.is_some() { k8s::NEXT_EXTERNAL } else { k8s::NEXT };
             cmd_data(&root, plan, Output { dry_run, json, next }, &[])
+        }
+        Cmd::Deploy(DeployCmd::Coolify { eject, image, with_postgres, dry_run, json }) => {
+            if eject.is_none() {
+                anyhow::bail!(
+                    "o deploy direto pela API do Coolify é planejado: use `rors deploy coolify --eject compose` e crie o \
+                     recurso Docker Compose no Coolify"
+                );
+            }
+            let root = project_root()?;
+            let plan = coolify::compose(&root, &coolify::Options { image: image.as_deref(), with_postgres })?;
+            cmd_data(&root, plan, Output { dry_run, json, next: coolify::NEXT }, &[])
         }
         Cmd::Deploy(DeployCmd::Onprem {
             bootstrap: true, admin, dry_run, accept_units, accept_firewall, json, ..

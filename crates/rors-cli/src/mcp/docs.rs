@@ -510,6 +510,7 @@ pub(crate) const DOCS: &[Doc] = docs![
     "decisoes/0464-fetch-com-calculo-unico",
     "decisoes/0465-teste-do-s3-num-bucket-real",
     "decisoes/0466-comando-health",
+    "decisoes/0467-deploy-coolify",
 ];
 
 /// O documento `id` (aceita também `docs/<id>.md`).
